@@ -4,7 +4,9 @@ import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { weightedMean } from "../../domain/criteria.ts"
 import { buildRanking } from "../../domain/ranking.ts"
 import { ladderTier } from "../../domain/fidelity.ts"
-import { decideWebChatSubmission, publishedStatus, submissionFromReview, submissionToStored, toSubmissionRow, validateWebChatSubmission, WEB_CHAT_SUBMIT_URL } from "./submission.ts"
+import { analysisToStore } from "../jsonText.ts"
+import { alreadyOnBoardMessage, decideWebChatSubmission, publishedStatus, submissionFromReview, submissionToStored, toSubmissionRow, validateWebChatSubmission, WEB_CHAT_SUBMIT_URL } from "./submission.ts"
+import { linkDraft, panelResult, verifiedPaperChars } from "./paperBody.ts"
 import { leaderboardRequest } from "./submit.ts"
 import { WEB_CHAT_SOURCE, UNCALIBRATED_WEB_CHAT_TIER } from "./protocol.ts"
 import type { StoredReview } from "../../domain/types.ts"
@@ -152,6 +154,12 @@ describe("web-chat submission", () => {
       "Grok",
     )
     expect(blocked.ok).toBe(false)
+    const partial = submissionFromReview({ ...review, textExtracted: 429104, textChars: 42050, textParts: 11, textPartsAcked: 1 }, review.modelId)
+    expect(partial.ok).toBe(false)
+    if (!partial.ok) expect(partial.error).toContain("not sent in full")
+    const abstractOnly = submissionFromReview({ ...review, abstractOnly: true }, review.modelId)
+    expect(abstractOnly.ok).toBe(false)
+    if (!abstractOnly.ok) expect(abstractOnly.error).toContain("Abstract only")
     const local = submissionFromReview({ ...review, doi: "local-file", paperUrl: "" }, review.modelId)
     expect(local.ok).toBe(false)
     if (!local.ok) expect(local.error).toContain("no DOI or paper link")
@@ -349,5 +357,34 @@ describe("web-chat submission", () => {
       expect(toSubmissionRow(withAnalysis.submission).blind_score).toBe(70)
     }
     expect(server.submission.defended?.scores).toEqual([{ criterionId: "clarity", score: 70, uncited: true }])
+  })
+
+  it("stores the text receipt and keeps prose when the reply is only JSON", () => {
+    const sha = "a".repeat(64)
+    const withReceipt = validateWebChatSubmission(payload(70, "revise", {
+      analysis: "I read the paper first. The yield is measured in the results and the limit is named.",
+      textSha256: sha,
+      textChars: 429104,
+      textExtracted: 429104,
+      textParts: 11,
+      textPartsAcked: 11,
+    }))
+    expect(withReceipt.ok).toBe(true)
+    if (withReceipt.ok) {
+      expect(withReceipt.submission.textSha256).toBe(sha)
+      expect(withReceipt.submission.textChars).toBe(429104)
+      expect(withReceipt.submission.textParts).toBe(11)
+      expect(toSubmissionRow(withReceipt.submission).payload.textSha256).toBe(sha)
+    }
+    const summary = "The record states a narrow claim and shows the weighing steps that support it, with the season limit written in the text."
+    expect(analysisToStore(`{"summary":"${summary}","overallScore":70}`, summary)).toBe(summary)
+    expect(alreadyOnBoardMessage("Carbon budget", 68.27, "2026-12-04T10:00:00.000Z")).toBe("Already on board: Carbon budget · existing score 68.27 · 2026-12-04. A new review of the same DOI, site, and model is not stored.")
+    const paper = "A public note of the carbon budget."
+    const composer = `You are an AIR reviewer.\n\n${paper}\n\nScore that paper.`
+    expect(verifiedPaperChars(composer, paper)).toBe(paper.length)
+    expect(verifiedPaperChars(composer, paper)).toBeLessThan(composer.length)
+    expect(linkDraft("https://zenodo.o", "https://zenodo.org/records/437445", true)).toBe("https://zenodo.org/records/437445")
+    expect(linkDraft("https://zenodo.org/records/437445", null, false)).toBe("https://zenodo.org/records/437445")
+    expect(panelResult({ title: "Old paper" }, true)).toBeNull()
   })
 })

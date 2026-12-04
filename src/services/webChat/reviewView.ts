@@ -34,6 +34,8 @@ export interface HistoryItem {
   sendState?: "" | "sending" | "published" | "duplicate"
   /** Shown under the button when Send is refused or after it lands. */
   sendNote?: string
+  /** An abstract-only review stays off the leaderboard. */
+  abstractOnly?: boolean
 }
 
 export interface PublicationDraft {
@@ -41,6 +43,8 @@ export interface PublicationDraft {
   authors: string[]
   doi: string
   url: string
+  /** Full-text status known as soon as the link is looked up. */
+  textStatus?: string
 }
 
 /** Send selected already posts this score. It is a bonus and it is not part of the overall. */
@@ -239,7 +243,13 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
   link.spellcheck = false
   link.placeholder = "https://zenodo.org/records/…"
   link.value = model.link
+  link.title = model.link
   link.addEventListener("input", () => actions.onLink(link.value))
+  link.addEventListener("blur", () => {
+    link.scrollLeft = 0
+    link.title = link.value
+    actions.onLink(link.value)
+  })
   linkLabel.append(link)
   const lookup = el(form, "button", "Look up this link", "quiet")
   lookup.type = "button"
@@ -252,6 +262,10 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
     el(preview, "p", model.publication.title, "score")
     el(preview, "p", model.publication.authors.join(", ") || "Authors were not listed")
     el(preview, "p", [model.publication.doi, model.publication.url].filter(Boolean).join(" · "), "note")
+    if (model.publication.textStatus) {
+      const textStatus = el(preview, "p", model.publication.textStatus, "note")
+      textStatus.id = "text-status"
+    }
   }
 
   const defendLabel = el(form, "label", "Defend my paper")
@@ -347,8 +361,8 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
     }
     if (model.result.notice) {
       const defenceFailed = model.result.notice.includes("Defence step failed:")
-      const included = model.result.notice.startsWith("Full text included")
-      const tone = defenceFailed ? "warn" : included ? "note" : model.result.notice.startsWith("Full text unavailable") ? "note" : "mismatch"
+      const included = model.result.notice.startsWith("Full text included") || model.result.notice.startsWith("sent ")
+      const tone = defenceFailed ? "warn" : included ? "note" : model.result.notice.startsWith("Full text unavailable") || model.result.notice.startsWith("Abstract only") ? "note" : "mismatch"
       const note = el(card, "p", defenceFailed ? model.result.notice.slice(model.result.notice.indexOf("Defence step failed:")) : model.result.notice, tone)
       note.id = defenceFailed ? "defence-notice" : "text-page-note"
     }
@@ -403,11 +417,11 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
         const note = el(row, "p", item.sendNote, item.sendNote.startsWith("Published") || item.sendNote.startsWith("Already on board") ? "status" : "error")
         note.setAttribute("role", "alert")
       }
-      const sendLabel = item.sendState === "sending" ? "Sending…" : item.sendState === "published" ? "Published" : item.sendState === "duplicate" ? "Already on board" : "Send to Global Good Idea leaderboard"
+      const sendLabel = item.sendState === "sending" ? "Sending…" : "Send to Global Good Idea leaderboard"
       const send = el(row, "button", sendLabel, "quiet")
       send.type = "button"
       send.id = `send-${item.id}`
-      send.disabled = Boolean(item.mismatch) || Boolean(item.sendState) || model.busy
+      send.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || model.busy
       if (!send.disabled) send.addEventListener("click", () => actions.onSend(item.id))
     }
     const sendSelected = el(form, "button", model.confirmThin ? "Send selected anyway" : "Send selected", "quiet")

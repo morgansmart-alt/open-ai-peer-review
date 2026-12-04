@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 import { webChatProvider } from "../../../extension/adapters/index.ts"
 import { CRITERION_PROFILES, readingCriteria } from "../../domain/profiles.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
-import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clickElement, composerTextMatches, confirmComposerText, describeCandidates, diagnose, fillComposer, findComposer, findSubmit, heldPrefix, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
+import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clickElement, composerTextMatches, confirmComposerText, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
 import { buildWebChatPacket } from "./packet.ts"
 import { REPLY_STABLE_MS, REPLY_TIMEOUT_MS, replySettled, runTurn, sendFollowUp } from "./runTurn.ts"
 import { acceptWebChatResult } from "./accept.ts"
@@ -519,7 +519,7 @@ describe("live chat composers", () => {
     expect(sent[0]).toContain("The public paper text is long enough")
     expect(sent.join("\n")).not.toContain("UNIQUEYIELD")
     expect(sent.join("\n")).not.toContain("are not public")
-    expect(progress.some((message) => message.startsWith("Full text included"))).toBe(true)
+    expect(progress.some((message) => message.startsWith("sent "))).toBe(true)
     expect(progress.some((message) => message.startsWith("Review route: public text link."))).toBe(true)
     expect(progress.some((message) => message.includes("Waiting for the reply: public text link."))).toBe(true)
     expect(result.ok).toBe(true)
@@ -565,7 +565,7 @@ describe("live chat composers", () => {
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.route).toBe("link")
-      expect(result.notice).toContain("Full text unavailable")
+      expect(result.notice).toContain("Abstract only")
     }
   })
 
@@ -590,7 +590,8 @@ describe("live chat composers", () => {
       useTextPage: true,
     })
     const stale = "Energy costs\nAuthors: Roeske\n\nZenodo record: https://zenodo.org/records/1\nVersion DOI: https://doi.org/10.5281/zenodo.1\n\nAn outline of the study.\n\nThe files on this record are not public. This page does not include them."
-    const service = "Energy costs\nAuthors: Roeske\n\nZenodo record: https://zenodo.org/records/1\nVersion DOI: https://doi.org/10.5281/zenodo.1\n\n## HSLU-CO2-impact-BIPV-active-interface.pdf\neconomy irradiation on facades"
+    const prose = `A public note. ${"The measured yield of the facade study is stated in the results and the method can be repeated by another group. ".repeat(60)}`
+    const service = `Energy costs\nAuthors: Roeske\n\nZenodo record: https://zenodo.org/records/1\nVersion DOI: https://doi.org/10.5281/zenodo.1\n\n## HSLU-CO2-impact-BIPV-active-interface.pdf\n${prose}`
     const result = await runTurn(document, { ...provider, fileUpload: false, pasteLimit: 200_000 }, packet, {
       aborted: () => false,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -606,16 +607,46 @@ describe("live chat composers", () => {
     })
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain("functions/v1/paper-text?id=1")
-    expect(sent[0]).toContain("economy irradiation on facades")
+    expect(sent[0]).toContain("measured yield of the facade study")
     expect(sent[0]).not.toContain("are not public")
     expect(sent[0]).not.toContain("Read that page")
     expect(sent.join("\n")).not.toContain("UNIQUEYIELD")
-    expect(progress.some((message) => message === `Full text included (${service.length.toLocaleString("en-US")} chars from PDF)`)).toBe(true)
+    expect(progress.some((message) => message.startsWith("sent "))).toBe(true)
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.route).toBe("link")
-      expect(result.notice).toBe(`Full text included (${service.length.toLocaleString("en-US")} chars from PDF)`)
+      expect(result.notice).toContain("sent ")
+      expect(result.notice).toContain("1/1 parts")
+      expect(result.textChars).toBeGreaterThanOrEqual(result.textExtracted ?? 0)
     }
+  })
+
+  it("refuses the image-heavy Zenodo 437445 extract before the chat opens", async () => {
+    document.body.innerHTML = `<main><textarea id="box" aria-label="Message Grok"></textarea><button id="send" type="submit" aria-label="Send">Send</button></main>`
+    const provider = webChatProvider("grok")
+    if (!provider) throw new Error("missing grok")
+    const sent: string[] = []
+    document.getElementById("send")?.addEventListener("click", () => sent.push("sent"))
+    const packet = buildWebChatPacket({
+      requestId: "thin-pdf",
+      providerId: "grok",
+      criteria: officialCriteria,
+      record,
+      documents: [{ filename: "paper.md", text: "local outline" }],
+      useTextPage: true,
+    })
+    const poster = "Energy costs\nAuthors: Roeske\n\nZenodo record: https://zenodo.org/records/437445\nVersion DOI: https://doi.org/10.5281/zenodo.437445\n\n## HSLU-CO2-impact-BIPV-active-interface.pdf\nkWh\nirradiation\nfacade axis"
+    const result = await runTurn(document, { ...provider, fileUpload: false, pasteLimit: 48_000 }, packet, {
+      aborted: () => false,
+      sleep: async () => undefined,
+      pollMs: 5,
+      stableMs: 0,
+      stepTimeoutMs: 500,
+      loadTextPage: async () => ({ status: 200, body: poster }),
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.message).toContain("too thin to be the paper body")
+    expect(sent).toHaveLength(0)
   })
 
   it("pastes the paper when the public text page is not available", async () => {
@@ -1045,6 +1076,46 @@ describe("live chat composers", () => {
     expect(live.text).not.toContain("physics.nist.gov")
     expect(live.text.length).toBeGreaterThan(40)
     expect(reviewJsonBlock(live.text)).toContain("84")
+  })
+
+  it("does not throw on grok.com after insert when an SVG id is not a string", () => {
+    document.body.innerHTML = `<main><div contenteditable="true" role="textbox" aria-label="Ask Grok anything" id="composer"></div><button id="send" type="submit" aria-label="Send">Send</button><svg></svg></main>`
+    const svg = document.querySelector("svg")
+    if (!svg) throw new Error("missing svg")
+    Object.defineProperty(svg, "id", {
+      configurable: true,
+      get() {
+        return { baseVal: "mark" }
+      },
+    })
+    const composer = document.getElementById("composer")
+    if (!composer) throw new Error("missing composer")
+    writeComposer(composer, "The paper text is inserted here.")
+    const provider = webChatProvider("grok")
+    if (!provider) throw new Error("missing grok")
+    expect(() => findComposer(document, provider.selectors.composer)).not.toThrow()
+    expect(() => findSubmit(document, provider.selectors.submit, composer)).not.toThrow()
+    expect(() => describeButtons(document)).not.toThrow()
+    expect(() => describeCandidates(document)).not.toThrow()
+    expect(() => isIgnoredRegion(svg)).not.toThrow()
+    expect(elementId(svg)).toBe("mark")
+    expect(typeof elementId(svg).toLowerCase()).toBe("string")
+  })
+
+  it("reads an SVG id as text and does not call toLowerCase on the object", () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    Object.defineProperty(svg, "id", {
+      configurable: true,
+      get() {
+        return { baseVal: "mark" }
+      },
+    })
+    expect(() => isIgnoredRegion(svg)).not.toThrow()
+    expect(elementId(svg)).toBe("mark")
+    expect(elementId(svg).toLowerCase()).toBe("mark")
+    svg.setAttribute("id", "air-web-chat-banner")
+    expect(elementId(svg)).toBe("air-web-chat-banner")
+    expect(isIgnoredRegion(svg)).toBe(true)
   })
 
   it("accepts a new OK and ignores a previous one", () => {

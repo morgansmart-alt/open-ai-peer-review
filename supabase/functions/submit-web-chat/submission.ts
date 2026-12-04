@@ -119,6 +119,11 @@ function weightedMean(scores, criteria, ids) {
   return round2(total / weight);
 }
 
+// src/services/webChat/paperBody.ts
+function deliveryComplete(sent, extracted, acked, parts) {
+  return extracted > 0 && sent >= extracted && parts > 0 && acked >= parts;
+}
+
 // criteria/air-v0.1.json
 var air_v0_1_default = {
   id: "air",
@@ -1155,7 +1160,7 @@ var SUBMIT_LIMIT = 12;
 var SUBMIT_WINDOW_MS = 10 * 60 * 1e3;
 var AIR_SITE_URL = "https://morgansmart-alt.github.io/open-ai-peer-review/";
 var WEB_CHAT_SUBMIT_URL = "https://lotswxboafsenmszijpf.supabase.co/functions/v1/submit-web-chat";
-var TOP_KEYS = /* @__PURE__ */ new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis"]);
+var TOP_KEYS = /* @__PURE__ */ new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis", "textSha256", "textChars", "textExtracted", "textParts", "textPartsAcked"]);
 var ANALYSIS_LIMIT = 12e3;
 var DEFENDED_KEYS = /* @__PURE__ */ new Set(["label", "overallScore", "recommendation", "summary", "scores"]);
 var PAPER_KEYS = /* @__PURE__ */ new Set(["title", "doi", "url"]);
@@ -1228,6 +1233,12 @@ function submissionFromReview(review, site) {
   if (!paperKey) {
     return { ok: false, error: `${review.title || "This score"} has no DOI or paper link, so it was not sent. Paste a Zenodo, DOI, or arXiv link and review again.` };
   }
+  if (review.abstractOnly) {
+    return { ok: false, error: "Abstract only. This score was not sent to the leaderboard." };
+  }
+  if (review.textExtracted && !deliveryComplete(review.textChars ?? 0, review.textExtracted, review.textPartsAcked ?? 0, review.textParts ?? 0)) {
+    return { ok: false, error: `sent ${review.textChars ?? 0} of ${review.textExtracted} chars, ${review.textPartsAcked ?? 0}/${review.textParts ?? 0} parts. The paper was not sent in full, so this score was not posted.` };
+  }
   const defended = postedDefended(review.defended);
   const summary = stripChatShareLinks(review.report.summary);
   const submission = {
@@ -1246,7 +1257,12 @@ function submissionFromReview(review, site) {
     ...defended ? { defended } : {},
     ...review.report.airFeedback ? { airFeedback: review.report.airFeedback } : {},
     ...review.analysis ? { analysis: stripChatShareLinks(review.analysis).slice(0, ANALYSIS_LIMIT) } : {},
-    ...review.defenceAnalysis ? { defenceAnalysis: stripChatShareLinks(review.defenceAnalysis).slice(0, ANALYSIS_LIMIT) } : {}
+    ...review.defenceAnalysis ? { defenceAnalysis: stripChatShareLinks(review.defenceAnalysis).slice(0, ANALYSIS_LIMIT) } : {},
+    ...review.textSha256 ? { textSha256: review.textSha256 } : {},
+    ...typeof review.textChars === "number" ? { textChars: review.textChars } : {},
+    ...typeof review.textExtracted === "number" ? { textExtracted: review.textExtracted } : {},
+    ...typeof review.textParts === "number" ? { textParts: review.textParts } : {},
+    ...typeof review.textPartsAcked === "number" ? { textPartsAcked: review.textPartsAcked } : {}
   };
   const checked = validateWebChatSubmission(submission, criteria);
   if (checked.ok) return { ok: true, submission: checked.submission };
@@ -1330,7 +1346,12 @@ function validateWebChatSubmission(input, criteria = officialCriteria) {
       ...defended.score ? { defended: defended.score } : {},
       ...airFeedback ? { airFeedback } : {},
       ...analysis ? { analysis } : {},
-      ...defenceAnalysis ? { defenceAnalysis } : {}
+      ...defenceAnalysis ? { defenceAnalysis } : {},
+      ...hexSha(input.textSha256) ? { textSha256: hexSha(input.textSha256) } : {},
+      ...countField(input.textChars) !== null ? { textChars: countField(input.textChars) } : {},
+      ...countField(input.textExtracted) !== null ? { textExtracted: countField(input.textExtracted) } : {},
+      ...countField(input.textParts) !== null ? { textParts: countField(input.textParts) } : {},
+      ...countField(input.textPartsAcked) !== null ? { textPartsAcked: countField(input.textPartsAcked) } : {}
     }
   };
 }
@@ -1357,6 +1378,15 @@ function readDefended(input, criteria) {
   const recommendation = clip2(input.recommendation, 80);
   return { ok: true, score: { label: "after author defence", overallScore, recommendation, summary, scores } };
 }
+function hexSha(value) {
+  const text = clip2(value, 80);
+  return /^[a-f0-9]{64}$/i.test(text) ? text.toLowerCase() : "";
+}
+function countField(value) {
+  const count = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+  if (!Number.isInteger(count) || count < 0 || count > 8e6) return null;
+  return count;
+}
 function postedDefended(defended) {
   if (!defended || !Number.isFinite(Number(defended.overallScore))) return void 0;
   return {
@@ -1376,6 +1406,11 @@ function publishedStatus(title, submission, duplicate) {
   const score = submission.overallScore.toFixed(2);
   const lead = duplicate ? "Already on board" : "Published";
   return `${lead}: ${title} \xB7 ${paper} \xB7 ${score}`;
+}
+function alreadyOnBoardMessage(title, score, at) {
+  const scored = score === null || !Number.isFinite(score) ? "an earlier score" : Number(score).toFixed(2);
+  const day = at && Number.isFinite(Date.parse(at)) ? at.slice(0, 10) : "an earlier date";
+  return `Already on board: ${title} \xB7 existing score ${scored} \xB7 ${day}. A new review of the same DOI, site, and model is not stored.`;
 }
 function toSubmissionRow(submission) {
   const paperKey = submission.paper.doi || submission.paper.url;
@@ -1460,6 +1495,7 @@ export {
   SUBMIT_LIMIT,
   SUBMIT_WINDOW_MS,
   WEB_CHAT_SUBMIT_URL,
+  alreadyOnBoardMessage,
   decideWebChatSubmission,
   dedupeKey,
   publishedStatus,

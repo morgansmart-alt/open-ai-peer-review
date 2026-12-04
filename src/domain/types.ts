@@ -247,6 +247,14 @@ export interface StoredReview {
   defenceNote?: string
   /** Local only. The PDF extract was too small to trust. Send asks for a second press. */
   thinExtract?: boolean
+  /** The review used an abstract or metadata page. It is not posted. */
+  abstractOnly?: boolean
+  /** SHA-256 of the paper text that was sent. Kept in the payload. */
+  textSha256?: string
+  textChars?: number
+  textExtracted?: number
+  textParts?: number
+  textPartsAcked?: number
   report: ReviewReport
   outputHash: string
   createdAt: string

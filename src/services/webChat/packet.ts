@@ -25,6 +25,8 @@ export function buildWebChatPacket(options: {
   textUrl?: string
   /** Ask the chat to open the public text page instead of pasting the paper. */
   useTextPage?: boolean
+  /** Characters of the PDF extracted in this browser. */
+  localExtractChars?: number
 }): WebChatPacket {
   const criteria = readingCriteria(options.criteria, options.criterionProfile, options.customCriteria ?? false)
   const files = options.documents
@@ -61,5 +63,6 @@ export function buildWebChatPacket(options: {
     ...(textUrl && isPublicPaperTextUrl(textUrl) ? { textUrl } : {}),
     ...(options.record.title.trim() ? { paperTitle: options.record.title.trim() } : {}),
     ...(options.record.creators[0]?.name ? { paperAuthor: options.record.creators[0].name } : {}),
+    ...(options.localExtractChars ? { localExtractChars: options.localExtractChars } : {}),
   }
 }

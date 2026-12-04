@@ -40,8 +40,28 @@ export function queryFirst(root: ParentNode, selectors: string[]): Element | nul
 const COMPOSER_HINTS = ["message grok", "ask", "what do you want to know", "message"]
 const SEND_WORDS = ["send", "submit", "grok", "ask"]
 
+/** A DOM property that may be a string or an SVG animated value. Never call string methods on the object. */
+export function domString(value: unknown): string {
+  if (typeof value === "string") return value
+  if (value && typeof value === "object" && "baseVal" in value && typeof (value as { baseVal?: unknown }).baseVal === "string") {
+    return (value as { baseVal: string }).baseVal
+  }
+  return ""
+}
+
+/** An id attribute. An SVG id is an object, so `.id` is not used. */
+export function elementId(node: Element): string {
+  try {
+    const attr = node.getAttribute("id")
+    if (typeof attr === "string" && attr) return attr
+    return domString((node as { id?: unknown }).id)
+  } catch {
+    return ""
+  }
+}
+
 function ignoredElement(node: Element): boolean {
-  const id = (node.id || "").toLowerCase()
+  const id = elementId(node).toLowerCase()
   const className = classNameOf(node).toLowerCase()
   const tag = node.tagName.toLowerCase()
   const label = `${node.getAttribute("aria-label") ?? ""} ${node.getAttribute("title") ?? ""}`.toLowerCase()
@@ -85,7 +105,7 @@ export function isHiddenControl(el: Element): boolean {
 }
 
 function classNameOf(el: Element): string {
-  return typeof el.className === "string" ? el.className : ""
+  return domString(el.className)
 }
 
 function isComposerCandidate(el: Element): boolean {
@@ -93,7 +113,7 @@ function isComposerCandidate(el: Element): boolean {
   const tag = el.tagName
   if (tag === "TEXTAREA") return true
   if (tag === "INPUT") {
-    const type = ((el as HTMLInputElement).type || "text").toLowerCase()
+    const type = (domString((el as HTMLInputElement).type) || "text").toLowerCase()
     return type === "text" || type === "search"
   }
   if (el.getAttribute("contenteditable") === "true" || el.getAttribute("contenteditable") === "") return true
@@ -250,7 +270,7 @@ export function describeCandidates(root: ParentNode, limit = 6): string {
   }
   const candidates = nodes.filter((el) => {
     if (el.tagName === "INPUT") {
-      const type = ((el as HTMLInputElement).type || "").toLowerCase()
+      const type = domString((el as HTMLInputElement).type).toLowerCase()
       if (type === "file" || type === "hidden" || type === "password" || type === "checkbox" || type === "radio") return false
     }
     return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.getAttribute("contenteditable") != null || el.getAttribute("role") === "textbox"

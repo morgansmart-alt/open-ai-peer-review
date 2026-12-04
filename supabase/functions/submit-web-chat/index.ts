@@ -32,11 +32,14 @@ Deno.serve(async (req) => {
   const recent = await admin.from("air_web_chat").select("id", { count: "exact", head: true }).gte("created_at", since)
   const decision = decideWebChatSubmission(body, { recentCount: recent.count ?? 0, existingIds: [] })
   if (!decision.ok) return json(decision.status, { error: decision.error })
-  const found = await admin.from("air_web_chat").select("id").eq("id", decision.row.id).maybeSingle()
-  if (found.data) return json(200, { ok: true, duplicate: true, id: decision.row.id })
+  const found = await admin.from("air_web_chat").select("id, blind_score, created_at").eq("id", decision.row.id).maybeSingle()
+  if (found.data) return json(200, { ok: true, duplicate: true, id: decision.row.id, existingScore: found.data.blind_score, existingAt: found.data.created_at })
   const inserted = await admin.from("air_web_chat").insert(decision.row)
   if (inserted.error) {
-    if (/duplicate|unique/i.test(inserted.error.message)) return json(200, { ok: true, duplicate: true, id: decision.row.id })
+    if (/duplicate|unique/i.test(inserted.error.message)) {
+      const again = await admin.from("air_web_chat").select("blind_score, created_at").eq("id", decision.row.id).maybeSingle()
+      return json(200, { ok: true, duplicate: true, id: decision.row.id, existingScore: again.data?.blind_score ?? null, existingAt: again.data?.created_at ?? null })
+    }
     return json(400, { error: "The board did not store that score." })
   }
   return json(201, { ok: true, id: decision.row.id })

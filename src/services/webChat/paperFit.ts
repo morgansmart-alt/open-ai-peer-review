@@ -1,7 +1,7 @@
-import { fullTextIncludedLine } from "./paperText.ts"
+import { deliveryLine } from "./paperBody.ts"
 
-/** The background returns at most this much of a page, plus the real length. */
-export const TEXT_PAGE_LIMIT = 400_000
+/** The background returns the page up to this length. A longer file is still reported by its real length. */
+export const TEXT_PAGE_LIMIT = 2_000_000
 
 /**
  * One Grok on X message. The box has held 32,000 raw characters.
@@ -114,18 +114,26 @@ export function fitPaperText(paper: string, budget: number): FittedPaper {
   return { text: text.trim(), sent: text.trim().length, source, capped: true, omitted }
 }
 
+/** Characters of paper in one message, leaving room for the part header under the site's paste limit. */
+export function messagePartSize(oneMessage: number): number {
+  return Math.max(4_000, oneMessage - 800)
+}
+
+/** N = ceil(length / partSize). Empty text is zero parts. */
+export function plannedPartCount(length: number, partSize: number): number {
+  if (length <= 0) return 0
+  return Math.ceil(length / Math.max(1, partSize))
+}
+
+/** Exact slices. Their lengths add up to the paper, and none is longer than partSize. */
 export function paperParts(text: string, partSize: number): string[] {
-  if (text.length <= partSize) return [text]
+  const size = Math.max(1, partSize)
+  if (text.length <= size) return text ? [text] : []
   const parts: string[] = []
   let cursor = 0
   while (cursor < text.length) {
-    let end = Math.min(text.length, cursor + partSize)
-    if (end < text.length) {
-      const paragraph = text.lastIndexOf("\n\n", end)
-      if (paragraph > cursor + partSize * 0.6) end = paragraph
-    }
-    const piece = text.slice(cursor, end).trim()
-    if (piece) parts.push(piece)
+    const end = Math.min(text.length, cursor + size)
+    parts.push(text.slice(cursor, end))
     cursor = end
   }
   return parts
@@ -140,7 +148,17 @@ export function paperPartMessage(index: number, total: number, text: string): st
   return [`AIR PAPER PART ${index} of ${total}.`, "Reply only: OK", "", text].join("\n")
 }
 
-/** One message when it fits. Otherwise the paper goes out in parts, then the review prompt. */
+export interface PaperDelivery {
+  texts: string[]
+  notice: string
+  sent: number
+  parts: number
+  extracted: number
+  /** Paper characters in each part message, in order. Headers are not included. */
+  partChars: number[]
+}
+
+/** The whole paper. Part count is ceil(length / partSize). Nothing is dropped to fit a fixed part count. */
 export function paperDeliveryPlan(options: {
   url: string
   instructions: string
@@ -148,21 +166,34 @@ export function paperDeliveryPlan(options: {
   sourceChars: number
   oneMessage: number
   prompt: (url: string, instructions: string, paper?: string, note?: string) => string
-}): { texts: string[]; notice: string; sent: number } {
-  const fitted = fitPaperText(options.paper, PAPER_SEND_CAP)
-  const note = omissionNote(fitted.omitted)
-  const combined = fitted.text.length + options.instructions.length + 1_500
-  const parts = combined <= options.oneMessage ? [fitted.text] : paperParts(fitted.text, Math.max(4_000, options.oneMessage - 200))
-  const notice = fullTextIncludedLine(options.sourceChars, fitted.sent, fitted.sent < options.sourceChars)
-  if (parts.length === 1) {
-    return { texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", note)], notice, sent: fitted.sent }
+}): PaperDelivery {
+  const paper = options.paper
+  const extracted = paper.length
+  const partSize = messagePartSize(options.oneMessage)
+  const parts = paper.length <= partSize ? (paper ? [paper] : []) : paperParts(paper, partSize)
+  const sent = parts.reduce((sum, part) => sum + part.length, 0)
+  const combined = paper.length + options.instructions.length + 1_500
+  const acked = parts.length === 1 && sent >= extracted && extracted > 0 ? 1 : 0
+  const notice = deliveryLine(sent, extracted, acked, parts.length)
+  if (parts.length <= 1 && combined <= options.oneMessage) {
+    return {
+      texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", "")],
+      notice,
+      sent,
+      parts: parts.length,
+      extracted,
+      partChars: parts.map((part) => part.length),
+    }
   }
   return {
     texts: [
       ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part)),
-      options.prompt(options.url, options.instructions, "", note || "The paper text was sent in the messages above."),
+      options.prompt(options.url, options.instructions, "", "The paper text was sent in the messages above."),
     ],
     notice,
-    sent: fitted.sent,
+    sent,
+    parts: parts.length,
+    extracted,
+    partChars: parts.map((part) => part.length),
   }
 }
