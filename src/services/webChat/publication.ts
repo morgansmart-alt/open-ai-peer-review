@@ -1,5 +1,6 @@
 import { normalizeZenodoRecord, parseRecordRef, stripHtml, type ZenodoRecord } from "../zenodo.ts"
-import { crossrefAuthors, isOpenLicence, openLicenceFromCrossref, pdfLinkFromCrossref, type CrossrefWork } from "./pdfPaper.ts"
+import { FULL_TEXT_MISSING, openAlexUrl, pdfFromOpenAlex, pdfsFromUnpaywall, publisherPdfCandidates, unpaywallUrl } from "./fullText.ts"
+import { chooseMainPdf, crossrefAuthors, type CrossrefWork } from "./pdfPaper.ts"
 
 export interface PublicationPreview {
   title: string
@@ -12,13 +13,16 @@ export interface PublicationPreview {
   source?: ZenodoRecord
   /** Journal XML for an Open Research Europe / F1000 article. Preferred over an opaque download id. */
   xmlUrl?: string
-  /** Used when the DOI has no open PDF. The review can still run on this text. */
+  /** Kept for display. Never used as the paper when the full text is missing. */
   abstractText?: string
-  /** Shown in the panel. An abstract-only lookup says the full text was not found. */
+  /** Shown in the panel. */
   note?: string
+  /** Open PDFs to try, first one first. */
+  pdfUrls?: string[]
 }
 
 export const FETCHED_TEXT_MISMATCH = "Fetched text did not match the paper title; full text not used."
+export { FULL_TEXT_MISSING }
 
 const TITLE_STOP = new Set(["with", "from", "that", "this", "into", "over", "under", "between", "about", "after", "before", "their", "using", "through"])
 
@@ -96,7 +100,7 @@ export function doiFromOpenResearchPage(html: string): string {
 }
 
 export function previewFromZenodo(record: ZenodoRecord): PublicationPreview {
-  const pdf = record.files.find((file) => file.extension === "pdf") ?? record.files.find((file) => file.downloadUrl)
+  const pdf = chooseMainPdf(record.files) ?? record.files.find((file) => file.extension === "pdf")
   const filename = pdf?.key || "paper.pdf"
   return {
     title: record.title,
@@ -229,29 +233,52 @@ export function textFromArticleXml(xml: string): string {
     .trim()
 }
 
-export function previewFromCrossref(doi: string, work: CrossrefWork & { abstract?: string; URL?: string }): PublicationPreview {
+export function previewFromCrossref(doi: string, work: CrossrefWork & { abstract?: string; URL?: string }, extraPdfs: string[] = []): PublicationPreview {
   const title = work.title?.[0]?.replace(/\s+/g, " ").trim() || doi
   const authors = crossrefAuthors(work).split("; ").filter(Boolean)
-  const licence = openLicenceFromCrossref(work)
   const ore = openResearchLinks(doi, work)
-  const pdf = ore ? ore.pdfUrl : isOpenLicence(licence) ? pdfLinkFromCrossref(work) : ""
   const xmlUrl = ore?.xmlUrl ?? ""
+  const pdfUrls = [
+    ...(ore?.pdfUrl ? [ore.pdfUrl] : []),
+    ...publisherPdfCandidates(doi, work),
+    ...extraPdfs,
+  ].filter((url, index, all) => url.startsWith("https://") && all.indexOf(url) === index)
+  const pdf = pdfUrls[0] ?? ""
   const abstractText = stripHtml(work.abstract ?? "").replace(/\s+/g, " ").trim()
   const url = work.URL || `https://doi.org/${doi}`
-  if (!pdf && !xmlUrl && !abstractText) {
-    throw new Error("That DOI has no open PDF and no abstract AIR can read.")
-  }
+  if (!pdf && !xmlUrl) throw new Error(FULL_TEXT_MISSING)
   return {
     title,
     authors,
     doi,
     url,
     pdfUrl: pdf,
+    ...(pdfUrls.length ? { pdfUrls: pdf ? pdfUrls : [] } : {}),
     ...(xmlUrl ? { xmlUrl } : {}),
-    filename: xmlUrl ? "article.xml" : pdf ? "paper.pdf" : "abstract.txt",
+    filename: xmlUrl && !pdf ? "article.xml" : "paper.pdf",
     ...(abstractText ? { abstractText } : {}),
-    ...(!pdf && !xmlUrl ? { note: "Full text was not found. The review will use the abstract only." } : {}),
   }
+}
+
+async function oaPdf(doi: string, fetcher: FetchLike): Promise<string[]> {
+  const urls: string[] = []
+  try {
+    const unpaywall = await fetcher(unpaywallUrl(doi))
+    if (unpaywall.ok) urls.push(...pdfsFromUnpaywall(await unpaywall.json()))
+  } catch {
+    // A blocked open-access index is not the paper.
+  }
+  if (urls.length) return urls
+  try {
+    const alex = await fetcher(openAlexUrl(doi))
+    if (alex.ok) {
+      const pdf = pdfFromOpenAlex(await alex.json())
+      if (pdf) urls.push(pdf)
+    }
+  } catch {
+    // Same as Unpaywall.
+  }
+  return urls
 }
 
 async function openAccessPreview(doi: string, fetcher: FetchLike): Promise<PublicationPreview> {
@@ -259,32 +286,21 @@ async function openAccessPreview(doi: string, fetcher: FetchLike): Promise<Publi
   if (crossref.ok) {
     const payload = (await crossref.json()) as { message?: CrossrefWork & { abstract?: string; URL?: string } }
     if (payload.message) {
-      try {
-        return previewFromCrossref(doi, payload.message)
-      } catch {
-        // Crossref had no usable text. DataCite is the next source.
-      }
+      const extra = await oaPdf(doi, fetcher)
+      return previewFromCrossref(doi, payload.message, extra)
     }
   }
-  const datacite = await fetcher(`https://api.datacite.org/dois/${encodeURIComponent(doi)}`)
-  if (datacite.ok) {
-    const payload = (await datacite.json()) as { data?: { attributes?: { titles?: { title?: string }[]; creators?: { name?: string }[]; descriptions?: { description?: string }[]; url?: string } } }
-    const attributes = payload.data?.attributes
-    const title = attributes?.titles?.[0]?.title || doi
-    const authors = (attributes?.creators ?? []).map((creator) => creator.name || "").filter(Boolean)
-    const abstractText = (attributes?.descriptions?.[0]?.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
-    if (abstractText || attributes?.url) {
-      return {
-        title,
-        authors,
-        doi,
-        url: attributes?.url || `https://doi.org/${doi}`,
-        pdfUrl: "",
-        filename: "abstract.txt",
-        ...(abstractText ? { abstractText } : {}),
-        note: "Full text was not found. The review will use the abstract only.",
-      }
+  const extra = await oaPdf(doi, fetcher)
+  if (extra[0]) {
+    return {
+      title: doi,
+      authors: [],
+      doi,
+      url: `https://doi.org/${doi}`,
+      pdfUrl: extra[0],
+      pdfUrls: extra,
+      filename: "paper.pdf",
     }
   }
-  throw new Error("That DOI did not lead to a Zenodo record, an arXiv paper, an open PDF, or an abstract.")
+  throw new Error(FULL_TEXT_MISSING)
 }

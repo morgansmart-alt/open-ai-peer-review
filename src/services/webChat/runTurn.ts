@@ -1,7 +1,7 @@
 import type { ProviderAdapter } from "../../../extension/adapters/index.ts"
 import { planDelivery, sourceBanner, type DeliveryStep } from "./deliver.ts"
 import { sha256Hex } from "../hash.ts"
-import { assessPaperBody, deliveryComplete, deliveryLine, serverShorterWarning, THIN_BODY_MESSAGE, verifiedPaperChars } from "./paperBody.ts"
+import { assessCoverage, deliveryComplete, deliveryLine, INCOMPLETE_TEXT_MESSAGE, serverShorterWarning, THIN_BODY_MESSAGE, verifiedPaperChars } from "./paperBody.ts"
 import { FETCHED_TEXT_MISMATCH, shouldUseFetchedText } from "./publication.ts"
 import { ackTokenInPrompt, GROK_X_MESSAGE_CHARS, messagePartSize, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, partIndexFromPrompt, replyAcksPart, type PaperDelivery } from "./paperFit.ts"
 import {
@@ -580,8 +580,8 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
       }
     }
     const localPdf = activePacket.files.find((file) => /\.pdf$/i.test(file.filename))
-    if (!fetchedPaper && localPdf && localPdf.text.replace(/\s+/g, "").length >= 80) {
-      const assessed = assessPaperBody(localPdf.text)
+    if (!fetchedPaper && localPdf && localPdf.text.trim()) {
+      const assessed = assessCoverage({ text: localPdf.text, abstractLanding: localPdf.filename === "abstract.txt" })
       if (assessed.refuse) return { ok: false, code: "thin-text", message: assessed.message }
     }
     let paperPlan: PaperDelivery | null = null
@@ -598,7 +598,7 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     let replacedPlan = false
     if (fetchedPaper && activePacket.textUrl) {
       const panelLine = fullTextPanelLine(fetchedPaper)
-      if (panelLine.startsWith(THIN_BODY_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine }
+      if (panelLine.startsWith(THIN_BODY_MESSAGE) || panelLine.startsWith(INCOMPLETE_TEXT_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine }
       if (fullTextMissing || isAbstractOnlyPage(fetchedPaper)) {
         notice = panelLine.startsWith("Abstract only") ? panelLine : "Full text unavailable"
         hooks.onProgress?.(notice)

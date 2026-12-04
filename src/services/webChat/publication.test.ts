@@ -3,6 +3,7 @@ import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { normalizeZenodoRecord } from "../zenodo.ts"
 import { webChatModelId } from "./chatModel.ts"
 import { choosePaperTextUrl } from "./paperText.ts"
+import { FULL_TEXT_MISSING } from "./fullText.ts"
 import { classifyPublication, doiFromOpenResearchPage, doiFromPublisherPage, normalizePublicationLink, previewFromCrossref, previewFromZenodo, resolvePublication, shouldUseFetchedText, textFromArticleXml, textMatchesPaper, type FetchLike } from "./publication.ts"
 import { storedLocalReview } from "./standalone.ts"
 import { submissionFromReview, validateWebChatSubmission } from "./submission.ts"
@@ -81,12 +82,12 @@ describe("publication links", () => {
     const hegner = "The germ-cell determinants of Ascaris, Cyclops and Sagitta. Hegner described pole-disc granules in 1911. ".repeat(40)
     expect(shouldUseFetchedText(hegner, ore.title, "López-Escobar")).toBe(false)
     expect(shouldUseFetchedText("axis label only", ore.title, "López-Escobar")).toBe(true)
-    const closed = previewFromCrossref("10.1000/closed", {
-      title: ["Closed note"],
-      abstract: "Only the abstract is public for this record and it is long enough to review.",
-    })
-    expect(closed.pdfUrl).toBe("")
-    expect(closed.note).toContain("abstract only")
+    expect(() =>
+      previewFromCrossref("10.1000/closed", {
+        title: ["Closed note"],
+        abstract: "Only the abstract is public for this record and it is long enough to review.",
+      }),
+    ).toThrow(FULL_TEXT_MISSING)
   })
 
   it("reads title, authors, DOI, and the PDF link from a Zenodo payload", () => {

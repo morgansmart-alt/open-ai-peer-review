@@ -1,14 +1,29 @@
-/** Minimum characters before an extract can be the paper body. */
+/** Kept so older panel lines can still be recognised. Size and prose ratio no longer refuse a paper. */
 export const MIN_BODY_CHARS = 5_000
-/** Share of non-empty lines that must read as sentences, not axis labels or keywords. */
+/** Share of non-empty lines that read as sentences. Reported, not used to refuse. */
 export const MIN_PROSE_RATIO = 0.35
-/** Share of PDF pages that must contain text. Figure-only pages fail this. */
-export const MIN_PAGES_WITH_TEXT = 0.4
-/** A server extract shorter than this fraction of the local PDF is called out. */
+/** A server extract shorter than this fraction of the local PDF is called out. It is not the send gate. */
 export const SERVER_SHORT_RATIO = 0.7
 
 export const THIN_BODY_MESSAGE = "Extracted text is too thin to be the paper body. AIR will not send it to the chat."
+export const INCOMPLETE_TEXT_MESSAGE = "Extracted text does not cover the paper. AIR will not send it to the chat."
 export const ABSTRACT_ONLY_LABEL = "Abstract only"
+
+export interface PaperCoverage {
+  text: string
+  /** Pages in the source PDF or HTML. */
+  sourcePages?: number
+  /** Pages AIR actually read, including the last one when this equals sourcePages. */
+  pagesRead?: number
+  /** Pages whose extract was not empty. */
+  pagesWithText?: number
+  /** The last source page contributed text, so the references at the end are in the extract. */
+  lastPageReached?: boolean
+  /** Characters of the paper-text copy for this same record. */
+  paperTextChars?: number
+  /** The fetch was an abstract or landing page, not the article. */
+  abstractLanding?: boolean
+}
 
 export interface PageCoverage {
   total: number
@@ -33,39 +48,61 @@ export function proseLine(line: string): boolean {
   return words.length >= 8
 }
 
-export function assessPaperBody(text: string, pages?: PageCoverage, kind: "body" | "abstract" = "body"): BodyAssessment {
+function bodyStats(text: string, pages?: PageCoverage): Pick<BodyAssessment, "chars" | "proseRatio" | "pagesWithTextRatio"> {
   const chars = text.replace(/\s+/g, "").length
   const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean)
   const prose = lines.filter((line) => proseLine(line)).length
-  const proseRatio = lines.length === 0 ? 0 : prose / lines.length
-  const pagesWithTextRatio = pages && pages.total > 0 ? pages.withText / pages.total : null
-  const short = chars < MIN_BODY_CHARS
-  const labels = lines.length >= 4 && proseRatio < MIN_PROSE_RATIO
-  const sparsePages = pagesWithTextRatio !== null && (pages?.total ?? 0) >= 2 && pagesWithTextRatio < MIN_PAGES_WITH_TEXT
-  if (kind === "abstract") {
-    return {
-      chars,
-      proseRatio,
-      pagesWithTextRatio,
-      refuse: false,
-      abstractOnly: true,
-      message: abstractOnlyLine(chars),
-    }
-  }
-  const refuse = short || labels || sparsePages
-  const detail = [
-    `${chars.toLocaleString("en-US")} characters`,
-    `${Math.round(proseRatio * 100)}% prose lines`,
-    pagesWithTextRatio === null ? "" : `text on ${pages?.withText ?? 0} of ${pages?.total ?? 0} pages`,
-  ].filter(Boolean).join(", ")
   return {
     chars,
-    proseRatio,
-    pagesWithTextRatio,
-    refuse,
-    abstractOnly: false,
-    message: refuse ? `${THIN_BODY_MESSAGE} (${detail}). A figure or scanned PDF needs a text file of the paper.` : "",
+    proseRatio: lines.length === 0 ? 0 : prose / lines.length,
+    pagesWithTextRatio: pages && pages.total > 0 ? pages.withText / pages.total : null,
   }
+}
+
+/**
+ * A paper is complete when the extract reaches the last page and matches the
+ * paper-text copy for the same record. Length and prose ratio do not decide it.
+ * A 5,000-character note that covers its pages passes. A 2,000-character abstract
+ * of a 40-page paper does not.
+ */
+export function assessCoverage(input: PaperCoverage): BodyAssessment {
+  const stats = bodyStats(input.text, input.sourcePages != null && input.pagesWithText != null ? { total: input.sourcePages, withText: input.pagesWithText } : undefined)
+  const reasons: string[] = []
+  if (input.abstractLanding) reasons.push("the text is an abstract, not the paper")
+  if (input.sourcePages != null && input.pagesRead != null && input.pagesRead < input.sourcePages) {
+    reasons.push(`read ${input.pagesRead} of ${input.sourcePages} pages`)
+  }
+  if (input.sourcePages != null && input.sourcePages > 1 && input.lastPageReached === false) {
+    reasons.push("the last page was not in the extract")
+  }
+  if (input.sourcePages != null && input.sourcePages >= 8 && stats.chars < 2_500 && (input.pagesWithText ?? 1) <= 2) {
+    reasons.push(`a ${stats.chars.toLocaleString("en-US")}-character extract does not cover ${input.sourcePages} pages`)
+  }
+  if (input.paperTextChars != null && input.paperTextChars >= 8_000 && input.text.length < input.paperTextChars * 0.5) {
+    reasons.push(`extracted ${input.text.length.toLocaleString("en-US")} characters against ${input.paperTextChars.toLocaleString("en-US")} on the paper-text copy`)
+  }
+  const refuse = reasons.length > 0
+  return {
+    ...stats,
+    refuse,
+    abstractOnly: Boolean(input.abstractLanding),
+    message: refuse ? `${INCOMPLETE_TEXT_MESSAGE} (${reasons.join("; ")}).` : "",
+  }
+}
+
+export function assessPaperBody(text: string, pages?: PageCoverage, kind: "body" | "abstract" = "body"): BodyAssessment {
+  const stats = bodyStats(text, pages)
+  if (kind === "abstract") {
+    return { ...stats, refuse: true, abstractOnly: true, message: `${INCOMPLETE_TEXT_MESSAGE} (the text is an abstract, not the paper).` }
+  }
+  if (!pages) return { ...stats, refuse: false, abstractOnly: false, message: "" }
+  return assessCoverage({
+    text,
+    sourcePages: pages.total,
+    pagesRead: pages.total,
+    pagesWithText: pages.withText,
+    lastPageReached: pages.total > 0 && pages.withText >= pages.total,
+  })
 }
 
 export function abstractOnlyLine(chars: number): string {
