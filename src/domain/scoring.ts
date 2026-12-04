@@ -1,7 +1,7 @@
-import { round2, weightedMean } from "./criteria.ts"
+import { overallFor, round2, unaccountedLawBreak } from "./criteria.ts"
 import { applyCriterionProfile } from "./profiles.ts"
-import { airCriteriaV01, officialCriteria } from "./officialCriteria.ts"
-import type { CriteriaSet, ReviewReport, StoredReview } from "./types.ts"
+import { criteriaByVersion, officialCriteria } from "./officialCriteria.ts"
+import type { CriteriaSet, PhysicsCheck, ReviewReport, StoredReview } from "./types.ts"
 
 export const BOARD_MAX = 100
 export const BOARD_PRIOR = 50
@@ -10,9 +10,21 @@ export const MISMATCH_POINTS = 10
 export const ASSESSOR_SPREAD = 30
 
 export function criteriaForReview(review: StoredReview): CriteriaSet {
-  if (review.criteriaVersion.startsWith("0.1")) return airCriteriaV01
   if (review.customCriteria) return officialCriteria
-  return applyCriterionProfile(officialCriteria, review.criterionProfile)
+  return applyCriterionProfile(criteriaByVersion(review.criteriaVersion), review.criterionProfile)
+}
+
+function physicsScore(review: StoredReview): number | undefined {
+  const found = review.report.scores.find((score) => score.criterionId === "physics")
+  return found?.score
+}
+
+/** Shown verdict. An unaccounted law-break cannot be better than major-revision. */
+export function verdictWithLawBreak(recommendation: string, board: number, lawBreak: boolean): string {
+  const band = bandRecommendation(recommendation, board)
+  if (!lawBreak) return band
+  if (band === "accept" || band === "encourage" || band === "revise") return "major-revision"
+  return band
 }
 
 /** 5 means a stored 1–5 score, 10 a stored 0–10 score, 100 a stored 0–100 score. */
@@ -35,7 +47,7 @@ export function boardValue(score: number, report: Pick<ReviewReport, "scale">, c
 /** Leaderboard value. Criterion scores win over the model's stated total. */
 export function rankedBoardScore(review: StoredReview): number {
   const criteria = criteriaForReview(review)
-  const weighted = weightedMean(review.report.scores, criteria)
+  const weighted = overallFor(review.report.scores, criteria, review.report.physics)
   const scale = storedScale(review.report, review.criteriaVersion)
   if (weighted === null) return boardValue(review.report.overallScore, review.report, review.criteriaVersion)
   return toBoard(weighted, scale)
@@ -75,9 +87,10 @@ export function describeScoring(input: {
   statedOverall: number | null
   recommendation: string
   criteria: CriteriaSet
+  physics?: PhysicsCheck
 }): { scale: number; statedOverall: number | null; scoringCheck: NonNullable<ReviewReport["scoringCheck"]> } {
   const scale = input.criteria.scale.max >= 100 ? 100 : input.criteria.scale.max <= 5 ? 5 : 10
-  const internalRaw = weightedMean(input.scores, input.criteria)
+  const internalRaw = overallFor(input.scores, input.criteria, input.physics)
   const internal = internalRaw === null ? null : toBoard(internalRaw, scale)
   const stated = input.statedOverall === null ? null : toBoard(input.statedOverall, scale)
   const reasons: string[] = []
@@ -105,7 +118,8 @@ export function scoringMismatch(review: StoredReview): {
   shownRecommendation: string
 } {
   const criteria = criteriaForReview(review)
-  const internalRaw = weightedMean(review.report.scores, criteria)
+  const lawBreak = Boolean(criteria.aggregation && unaccountedLawBreak(review.report.physics, physicsScore(review)))
+  const internalRaw = overallFor(review.report.scores, criteria, review.report.physics)
   if (internalRaw === null) {
     return { mismatch: false, reason: null, internal: null, verdictNote: null, shownRecommendation: review.report.recommendation }
   }
@@ -123,6 +137,6 @@ export function scoringMismatch(review: StoredReview): {
     reason: reason || null,
     internal,
     verdictNote: verdictBandNote(review.report.recommendation, internal),
-    shownRecommendation: bandRecommendation(review.report.recommendation, internal),
+    shownRecommendation: verdictWithLawBreak(review.report.recommendation, internal, lawBreak),
   }
 }

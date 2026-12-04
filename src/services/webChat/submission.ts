@@ -1,6 +1,7 @@
-import { isBonusCriterion } from "../../domain/criteria.ts"
+import { ideaFor, isBonusCriterion } from "../../domain/criteria.ts"
 import { deliveryComplete } from "./paperBody.ts"
-import { officialCriteria } from "../../domain/officialCriteria.ts"
+import { criteriaByVersion, officialCriteria } from "../../domain/officialCriteria.ts"
+import { applyCriterionProfile } from "../../domain/profiles.ts"
 import { criteriaForReview, describeScoring } from "../../domain/scoring.ts"
 import type { AirFeedback, CriteriaSet, StoredReview } from "../../domain/types.ts"
 import { parseAirFeedback } from "../airFeedback.ts"
@@ -232,7 +233,8 @@ export function validateWebChatSubmission(
   const criterionProfile = clip(input.criterionProfile, 40)
   const ready = readPostedScores(input.scores)
   if (!ready) return { ok: false, error: "A criterion score had extra text." }
-  if (!scoresCoverProfile(ready, criteria)) {
+  const scoredWith = applyCriterionProfile(criteria.version === criteriaVersion ? criteria : criteriaByVersion(criteriaVersion), criterionProfile || undefined)
+  if (!scoresCoverProfile(ready, scoredWith)) {
     return { ok: false, error: "Every criterion in this profile needs an integer score." }
   }
   const summary = stripChatShareLinks(clip(input.summary, 4000))
@@ -243,13 +245,13 @@ export function validateWebChatSubmission(
   const overallScore = boardOverall(input.overallScore)
   if (overallScore === null) return { ok: false, error: "The overall score must be a number from 0 to 100." }
   const recommendation = clip(input.recommendation, 80)
-  const described = describeScoring({ scores: ready, statedOverall: overallScore, recommendation, criteria })
+  const described = describeScoring({ scores: ready, statedOverall: overallScore, recommendation, criteria: scoredWith })
   if (described.scoringCheck.mismatch) {
     return { ok: false, error: "Scoring mismatch, needs re-check. This score was not sent." }
   }
   const createdAt = clip(input.createdAt, 40)
   if (!Number.isFinite(Date.parse(createdAt))) return { ok: false, error: "The score needs a timestamp." }
-  const defended = readDefended(input.defended, criteria)
+  const defended = readDefended(input.defended, scoredWith)
   if (!defended.ok) return defended
   const airFeedback = parseAirFeedback(input.airFeedback)
   const analysis = stripChatShareLinks(clip(input.analysis, ANALYSIS_LIMIT))
@@ -418,7 +420,15 @@ export function submissionToStored(payload: WebChatSubmission & { id?: string })
         ...(score.uncited ? { uncited: true } : {}),
       })),
       overallScore: payload.overallScore,
-      ideaScore: payload.overallScore,
+      ideaScore:
+        ideaFor(
+          payload.scores,
+          criteriaForReview({
+            criteriaVersion: payload.criteriaVersion,
+            criterionProfile: payload.criterionProfile,
+            customCriteria: false,
+          } as StoredReview),
+        ) ?? payload.overallScore,
       recommendation: payload.recommendation,
       scale: 100,
       strengths: [],

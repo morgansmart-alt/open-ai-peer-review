@@ -3,7 +3,7 @@ import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { normalizeZenodoRecord } from "../zenodo.ts"
 import { webChatModelId } from "./chatModel.ts"
 import { choosePaperTextUrl } from "./paperText.ts"
-import { classifyPublication, doiFromOpenResearchPage, normalizePublicationLink, previewFromCrossref, previewFromZenodo, resolvePublication, shouldUseFetchedText, textFromArticleXml, textMatchesPaper, type FetchLike } from "./publication.ts"
+import { classifyPublication, doiFromOpenResearchPage, doiFromPublisherPage, normalizePublicationLink, previewFromCrossref, previewFromZenodo, resolvePublication, shouldUseFetchedText, textFromArticleXml, textMatchesPaper, type FetchLike } from "./publication.ts"
 import { storedLocalReview } from "./standalone.ts"
 import { submissionFromReview, validateWebChatSubmission } from "./submission.ts"
 
@@ -226,5 +226,48 @@ describe("publication links", () => {
     expect(down).toBeNull()
     expect(stored.doi).toBe(`10.5281/zenodo.${recordId}`)
     expect(stored.paperUrl).toBe(`https://zenodo.org/records/${recordId}`)
+  })
+
+  it("looks up an IOP, Nature, or MDPI DOI even when the publisher redirect cannot be followed", async () => {
+    expect(classifyPublication("https://iopscience.iop.org/article/10.1088/1361-6382/ac3b9a")).toMatchObject({
+      kind: "doi",
+      doi: "10.1088/1361-6382/ac3b9a",
+    })
+    expect(classifyPublication("https://www.mdpi.com/2073-4441/14/1/1")).toMatchObject({ kind: "publisher" })
+    expect(doiFromPublisherPage('<meta name="citation_doi" content="10.3390/w14010001" />')).toBe("10.3390/w14010001")
+    const fetcher: FetchLike = async (url) => {
+      if (url.startsWith("https://doi.org/")) throw new Error("Failed to fetch")
+      if (url.startsWith("https://www.nature.com/")) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          json: async () => ({}),
+          text: async () => '<meta name="citation_doi" content="10.1038/s41586-020-2649-2" />',
+        }
+      }
+      if (url.includes("api.crossref.org")) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          text: async () => "",
+          json: async () => ({
+            message: {
+              title: ["A nature letter"],
+              author: [{ family: "Lee" }],
+              abstract: "<jats:p>The abstract states the claim in enough words to review.</jats:p>",
+              URL: "https://www.nature.com/articles/s41586-020-2649-2",
+            },
+          }),
+        }
+      }
+      return { ok: false, status: 404, url, json: async () => ({}), text: async () => "" }
+    }
+    const fromDoi = await resolvePublication("10.1038/s41586-020-2649-2", fetcher)
+    expect(fromDoi.title).toBe("A nature letter")
+    expect(fromDoi.abstractText).toContain("abstract states the claim")
+    const fromPage = await resolvePublication("https://www.nature.com/articles/s41586-020-2649-2", fetcher)
+    expect(fromPage.doi).toBe("10.1038/s41586-020-2649-2")
   })
 })

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { afterDefenceLine } from "../../domain/criteria.ts"
+import { afterDefenceLine, overallFor } from "../../domain/criteria.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
-import { weightedMean } from "../../domain/criteria.ts"
 import { buildRanking } from "../../domain/ranking.ts"
 import { ladderTier } from "../../domain/fidelity.ts"
 import { analysisToStore } from "../jsonText.ts"
@@ -22,7 +21,7 @@ function payload(overall: number, recommendation: string, extra: Record<string, 
     paper: { title: "A public note", doi: "10.5281/zenodo.18916931", url: "https://zenodo.org/records/18916931" },
     site: "Grok",
     model: "Grok on grok.com (web chat, uncalibrated)",
-    criteriaVersion: "0.2.0",
+    criteriaVersion: officialCriteria.version,
     scores: scores(70),
     summary: "The record states a narrow claim and shows the weighing steps that support it, with the season limit written in the text.",
     overallScore: overall,
@@ -127,7 +126,7 @@ describe("web-chat submission", () => {
       modelId: decision.row.model,
       provider: "compatible",
       criteriaId: "air",
-      criteriaVersion: "0.2.0",
+      criteriaVersion: officialCriteria.version,
       customCriteria: false,
       tier: "uncalibrated web-chat",
       source: "web-chat extension",
@@ -194,7 +193,7 @@ describe("web-chat submission", () => {
         ...(uncitedIds.has(criterion.id) ? { uncited: true } : {}),
       }]
     })
-    const overall = weightedMean(reportScores, officialCriteria)
+    const overall = overallFor(reportScores, officialCriteria)
     expect(overall).not.toBeNull()
     const review = {
       ...({
@@ -214,7 +213,7 @@ describe("web-chat submission", () => {
         modelId: "Grok on grok.com (web chat, uncalibrated)",
         provider: "compatible",
         criteriaId: "air",
-        criteriaVersion: "0.2.0",
+        criteriaVersion: officialCriteria.version,
         customCriteria: false,
         tier: "uncalibrated web-chat",
         source: "web-chat extension",
@@ -298,7 +297,7 @@ describe("web-chat submission", () => {
       modelId: "Grok on grok.com · Auto (web chat, uncalibrated)",
       provider: "compatible",
       criteriaId: "air",
-      criteriaVersion: "0.2.0",
+      criteriaVersion: officialCriteria.version,
       customCriteria: false,
       tier: "uncalibrated web-chat",
       source: "web-chat extension",

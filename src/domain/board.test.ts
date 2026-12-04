@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { airCriteriaV01, officialCriteria } from "./officialCriteria.ts"
+import { airCriteriaV01, airCriteriaV02, officialCriteria } from "./officialCriteria.ts"
 import { impactFeasibilityQuadrant } from "./criteria.ts"
 import { globalGoals } from "./goals.ts"
 import { capWeights, computeReputations, consensusOf, fidelityFor } from "./fidelity.ts"
@@ -132,7 +132,7 @@ describe("ranking", () => {
     expect(byHuman.at(-1)).toBe("81")
     expect(rows.find((row) => row.recordId === "81")?.humanMedian).toBeNull()
     expect(human.value(rows.find((row) => row.recordId === "82")!)).toBe(92)
-    expect(rows.find((row) => row.recordId === "82")?.panelMedian).toBe(50)
+    expect(rows.find((row) => row.recordId === "82")?.panelMedian).toBe(52.5)
   })
 
   it("penalises unresolved issues and not addressed ones", () => {
@@ -227,9 +227,11 @@ describe("AIR v0.2", () => {
   it("keeps v0.1 valid and defaults new readings to a 0–10 matrix", () => {
     expect(airCriteriaV01.version).toBe("0.1.0")
     expect(airCriteriaV01.reportSchema).toBe("0.1")
-    expect(officialCriteria.version).toBe("0.2.0")
+    expect(officialCriteria.version).toBe("0.2.1")
+    expect(airCriteriaV02.version).toBe("0.2.0")
     expect(officialCriteria.scale.max).toBe(100)
-    expect(officialCriteria.criteria.find((item) => item.id === "clarity")?.weight).toBeLessThan(1)
+    expect(officialCriteria.criteria.find((item) => item.id === "clarity")?.weight).toBe(0.8)
+    expect(airCriteriaV02.criteria.find((item) => item.id === "clarity")?.weight).toBeLessThan(1)
     expect(officialCriteria.criteria.find((item) => item.id === "impact")?.weight).toBeGreaterThan(1)
     expect(officialCriteria.criteria.find((item) => item.id === "impact")?.bands?.[0]?.max).toBe(20)
     expect(globalGoals.goals.every((goal) => goal.sourceUrl.startsWith("https://"))).toBe(true)
@@ -319,17 +321,17 @@ describe("score consistency", () => {
     const rows = buildRanking({ reviews: [steady, off, harsh, kind, closeA, closeB, wrongBand], nodes: [], issues: [], claims: [] })
     const mixed = rows.find((row) => row.recordId === "40")
     expect(mixed?.mismatchCount).toBe(1)
-    expect(mixed?.panelMedian).toBe(70)
+    expect(mixed?.panelMedian).toBe(73.5)
     expect(mixed?.reviewCount).toBe(2)
     expect(off.report.scores.length).toBeGreaterThan(0)
     const split = rows.find((row) => row.recordId === "41")
     expect(split?.assessorsDisagree).toBe(true)
     expect(split?.mismatchCount).toBe(0)
-    expect(split?.panelMedian).toBe(65)
+    expect(split?.panelMedian).toBe(68.25)
     expect(rows.find((row) => row.recordId === "42")?.assessorsDisagree).toBe(false)
     const band = rows.find((row) => row.recordId === "43")
     expect(band?.mismatchCount).toBe(0)
-    expect(band?.panelMedian).toBe(70)
+    expect(band?.panelMedian).toBe(73.5)
   })
 })
 

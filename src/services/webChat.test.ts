@@ -152,7 +152,7 @@ describe("web chat JSON and the uncalibrated tier", () => {
     const accepted = acceptWebChatResult(raw, officialCriteria)
     expect(accepted.ok).toBe(true)
     if (!accepted.ok) return
-    expect(accepted.report.overallScore).toBe(50)
+    expect(accepted.report.overallScore).toBe(52.5)
     expect(accepted.report.statedOverall).toBe(95)
     expect(accepted.report.scoringCheck?.mismatch).toBe(true)
     expect(accepted.report.scoringCheck?.reason).toContain("differs from the weighted score")
@@ -241,7 +241,7 @@ describe("web chat JSON and the uncalibrated tier", () => {
 
   it("keeps possible-versus-proven labelling and the physics rule", () => {
     const evidence = officialCriteria.criteria.find((item) => item.id === "evidence-labelling")
-    expect(evidence?.weight).toBe(0.5)
+    expect(evidence?.weight).toBe(1)
     expect(evidence?.guidance).toMatch(/measurement|hypothesis|speculation/i)
     expect(textSignals("We measured the result in the dataset.", [])["evidence-labelling"]).toBeGreaterThan(
       textSignals("We hope this might possibly work.", [])["evidence-labelling"],
@@ -324,7 +324,8 @@ describe("delivery and adapters", () => {
       turns += 1
       const composer = document.querySelector("#prompt-textarea") as HTMLTextAreaElement | null
       const text = composer?.value ?? ""
-      reply.textContent = text.includes("JSON") ? `\`\`\`json\n${JSON.stringify(body(70, 70, "revise"))}\n\`\`\`` : `RECEIVED ${turns}`
+      if (composer) composer.value = ""
+      reply.textContent = text.includes("JSON") || text.includes("Score") ? `\`\`\`json\n${JSON.stringify(body(70, 70, "revise"))}\n\`\`\`` : `RECEIVED ${turns}`
     })
     const provider = webChatProvider("chatgpt")
     if (!provider) throw new Error("missing chatgpt")
@@ -359,6 +360,9 @@ describe("delivery and adapters", () => {
     expect(manifest.externally_connectable.matches).toContain("https://morgansmart-alt.github.io/*")
     expect(manifest.externally_connectable.matches.join(" ")).not.toContain("grok.com")
     expect(manifest.host_permissions).toContain("https://x.com/i/grok*")
+    expect(manifest.host_permissions).toContain("https://iopscience.iop.org/*")
+    expect(manifest.host_permissions).toContain("https://www.nature.com/*")
+    expect(manifest.host_permissions).toContain("https://www.mdpi.com/*")
     const zip = readFileSync(join(process.cwd(), "release/air-web-chat.zip"))
     const listing = zip.toString("latin1")
     expect(listing).toContain("manifest.json")

@@ -123,7 +123,7 @@ describe("public paper text", () => {
   })
 
   it("asks for a concrete AIR note instead of an empty string", () => {
-    expect(reviewSystemPrompt(officialCriteria)).toContain("leaves global-goals out of that weighted total")
+    expect(reviewSystemPrompt(officialCriteria)).toContain("Global goals is a bonus and changes nothing")
     expect(reviewSystemPrompt(officialCriteria)).toContain("Never use an empty string")
     expect(reviewSystemPrompt(officialCriteria)).toContain("at least one concrete")
   })
@@ -355,7 +355,7 @@ describe("manual paste", () => {
     expect(built.submission.site).toBe("manual paste")
     expect(built.submission.model).toBe("unknown")
     expect(built.submission.tier).toBe("uncalibrated web-chat")
-    expect(built.submission.overallScore).toBe(80)
+    expect(built.submission.overallScore).toBe(84)
     stored.report.airFeedback = { scoringProcess: "I kept the weighted total." }
     const card = resultCard(stored)
     expect(card.feedback.map((item) => item.label)).toContain("Scoring process")

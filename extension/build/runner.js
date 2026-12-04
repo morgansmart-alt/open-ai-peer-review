@@ -906,6 +906,274 @@
     ]
   };
 
+  // criteria/air-v0.2.1.json
+  var air_v0_2_1_default = {
+    id: "air",
+    version: "0.2.1",
+    name: "AIR criteria",
+    reportSchema: "0.2",
+    principles: [
+      "Assess the work on its own logic and evidence. Do not score author credentials, institutional affiliation, reputation, or identity.",
+      "Possible is not proven, and unproven is not wrong. Untested is not the same as wrong. Physics defines what works. Absence of prior testing is not evidence of failure.",
+      "Unproven status is scored once. Only the proof-status criterion marks a work down for not yet being measured or proved, and it is worth at most 5 points of the 100. No other criterion may lower its score because the claims are unmeasured, early-stage, or at a low technology readiness level.",
+      "Scale criteria (impact, estimated-value, global-goals, and the originality part of world-class) are scored conditional on the claims holding. Whether the claims can hold is scored only in feasibility (the written path), testability (the written test), and physics (the law check). Whether they have been shown to hold is scored only in proof-status.",
+      "Keep possible and proven labelled. Predicted, simulated, or calculated output is never counted as delivered output, in any rationale or score.",
+      "Rigour stays strict. Clarity, consistency, and evidence-labelling are scored on what the text actually does. Results language for unrun experiments, stale numbers, and unmarked contradictions lower those scores. Honestly saying that nothing is measured does not.",
+      "Use the whole scale. The 90\u2013100 anchors can be reached by a work that is excellent on paper. Do not hold a score back because the work is unproven; a score at the top of a band still needs that band's anchor met in full.",
+      "A result that challenges a known law is not an automatic fail. An extension of understanding, a new mechanism inside the known laws, an untested regime, or a clash the paper accounts for is not a law-break. An unaccounted break of a named law, with the contradicting passage quoted and no mechanism, boundary, or reconciling argument, caps the overall at 50.",
+      "Logical and philosophical works are not penalised for being non-physical. Judge them on the rigour of the reasoning inside their class.",
+      "Global goals alignment is a bonus only. It never lowers the overall score, the idea score, or the band. A work that addresses none of the documented goals can still score 95 overall.",
+      "Quote the record. A score without a passage is an unsupported score. State your confidence on every criterion.",
+      "Estimated money figures are AI estimates with explicit assumptions, scored as if the claims held. They are not facts and not investment advice.",
+      "This reading is an AI assessment. It can be wrong. It is not a formal journal peer review, not a certification, and not an endorsement."
+    ],
+    scale: {
+      min: 0,
+      max: 100,
+      labels: {
+        "0": "0\u201320: the criterion is largely unmet",
+        "50": "50\u201360: a fair attempt, still thin",
+        "90": "90\u2013100: careful, complete, and easy to check"
+      }
+    },
+    aggregation: {
+      method: "capped-quality-plus-proof",
+      qualityCap: 95,
+      proofCriterionId: "proof-status",
+      proofMaxPoints: 5,
+      proofGatedBy: ["evidence-labelling", "consistency", "physics"],
+      bonusCriterionIds: ["global-goals"],
+      scaleCriterionIds: ["impact", "estimated-value"],
+      scaleGate: { gatedBy: ["physics", "clarity", "consistency"], margin: 30 }
+    },
+    recommendationCategories: [
+      {
+        id: "accept",
+        label: "Accept / sound",
+        meaning: "Sound as written. The claims are labelled for what they are (derived, predicted, or measured) and hold up against the record. A reader can rely on the derived claims. Predicted performance stays unproven until it is measured."
+      },
+      {
+        id: "encourage",
+        label: "Encourage further development",
+        meaning: "The core idea is clear and the work is strong enough to build on, with only modest gaps."
+      },
+      {
+        id: "revise",
+        label: "Promising, needs revision",
+        meaning: "Worth continued work. Specific gaps in the written path, test plan, rigour, or consistency should be closed before a reader relies on the claims."
+      },
+      {
+        id: "major-revision",
+        label: "Major revision required",
+        meaning: "The record has a real subject, but the written path, the reasoning, or the internal consistency is not yet strong enough. This is never because the work has not yet been measured."
+      },
+      {
+        id: "not-ready",
+        label: "Not ready for reliance",
+        meaning: "Central claims are unclear, hidden behind labels that blur predicted and measured, or contradicted by the record's own account."
+      }
+    ],
+    ideaCriterionIds: ["impact", "world-class"],
+    criteria: [
+      {
+        id: "impact",
+        name: "Impact",
+        description: "Scale and breadth of benefit for markets, society, or the public interest, scored as if the claims held.",
+        weight: 1.4,
+        guidance: "Score as if the claims hold. Assume the stated performance is delivered, then judge how large and how broad the benefit would be and whether the text traces who benefits and how. Do not lower this score because the claims are unproven, unmeasured, or early-stage: that is scored once, in proof-status, and whether the claims can hold is scored in physics, feasibility, and testability. A scope limit that really narrows who benefits (a site type, a temperature range, a user group) lowers it. The difficulty of getting there does not. A grand benefit with no connecting mechanism scores below a smaller benefit the text actually traces. Quote the sentence that states who benefits. AIR applies a soundness gate for claims that cannot be restated or that clash with a named law without an account, so do not second-guess that here.",
+        bands: [
+          { min: 0, max: 20, label: "No stated benefit, or a benefit with no link to the claim." },
+          { min: 30, max: 40, label: "A narrow or vague benefit, even if the claims held." },
+          { min: 50, max: 60, label: "A real benefit for a defined, limited group or niche." },
+          { min: 70, max: 80, label: "A wide benefit for a sector, a region, or a large public group, with a traceable pathway from the claim." },
+          { min: 90, max: 100, label: "A very broad public or market benefit (a major industry or a large share of the public), scoped, quantified from the record where it can be, and connected to the claim." }
+        ]
+      },
+      {
+        id: "feasibility",
+        name: "Feasibility",
+        description: "Whether a stranger could follow the written path to build, run, or test the claim: parts, steps, constraints, and the next experiment.",
+        weight: 1.3,
+        guidance: "Score the quality of the path that is written down: parts, skills, cost drivers, constraints, and the next experiment. Do not score whether the build or test has already been done: that is scored once, in proof-status. Do not treat a hard problem as a failed one, and do not lower the score because performance is predicted rather than measured. Lower it only for steps the conclusion needs that the text leaves out or leaves as an unnamed gap (for example an energy source that is never identified). A step that is written down and simply not yet run is not a gap.",
+        bands: [
+          { min: 0, max: 20, label: "No path from claim to a build or a test." },
+          { min: 30, max: 40, label: "A sketch with essential steps missing from the written plan." },
+          { min: 50, max: 60, label: "A partial written path a specialist could continue, with named gaps in the plan." },
+          { min: 70, max: 80, label: "Steps, constraints, and a next test are written down, with only small gaps." },
+          { min: 90, max: 100, label: "A stranger could follow the written path with the public record. Every step the conclusion needs is specified." }
+        ]
+      },
+      {
+        id: "world-class",
+        name: "World-class standard",
+        description: "What kind of claim this is, how tight the reasoning is inside that class, and how original the contribution would be if the claims held.",
+        weight: 1,
+        guidance: "Classify as physical-testable, physical-not-yet-testable, logical-mathematical, or metaphysical-philosophical, and state the class in ontologyClass. Then score two things: the rigour of the reasoning inside that class, and the originality of the contribution if the claims hold (a clear step beyond named prior work). Testability and viability are scored in testability and feasibility, not here. Revision history and presentation are scored in clarity and consistency, not here. Do not lower this score because the work is unproven. A proof is not marked down for lacking a laboratory. A physical device is not marked up for using philosophical language.",
+        bands: [
+          { min: 0, max: 20, label: "The class is unclear, or the reasoning inside it does not hold." },
+          { min: 30, max: 40, label: "Class is named but the standard for that class is barely met, or the contribution restates known work." },
+          { min: 50, max: 60, label: "Class is clear and the reasoning is adequate for it. The contribution is modest." },
+          { min: 70, max: 80, label: "The work meets the usual standard of its class and is a clear step beyond named prior work." },
+          { min: 90, max: 100, label: "The class is explicit, the reasoning is tight enough to check line by line, and the contribution is significant and well placed against prior work." }
+        ]
+      },
+      {
+        id: "testability",
+        name: "Testability",
+        description: "Whether the record writes down a clear test, measurement, derivation, or observation that would prove or falsify the claim.",
+        weight: 1.3,
+        guidance: "Score the written check: is a decisive test, measurement, derivation, or observation specified, with a measurable pass or fail threshold and a stopping rule? Untested is not the same as wrong, and a check that has not been run yet is not a reason to lower this score: proof-status scores that, once. A logical claim is testable by counterexample or derivation. Quote the passage that says what would count as failure.",
+        bands: [
+          { min: 0, max: 20, label: "Nothing in the record could show the claim to be wrong." },
+          { min: 30, max: 40, label: "A check is hinted at but not specified." },
+          { min: 50, max: 60, label: "A check is described, with gaps in the measure or the stopping rule." },
+          { min: 70, max: 80, label: "A reader could run or follow a decisive check." },
+          { min: 90, max: 100, label: "The falsifier is explicit, measurable (threshold and stopping rule), matched to the claim, and could be run by someone else." }
+        ]
+      },
+      {
+        id: "simulation",
+        name: "Simulation",
+        description: "Quality and quantity of reported simulations: how many, how many passed, methods and tools, and whether inputs or code are public.",
+        weight: 0.9,
+        guidance: "Count only simulations the record reports. A named script, an audit table, or a numerical cross-check is a reported run: fill simulation.reported with that count, not 0, when such scripts exist. If the work is not the kind that uses simulation, say so, score the honesty of that choice, and do not invent runs. Simulation output is a prediction, never a measurement: score the quality of the runs, and leave measured status to proof-status. Fill simulation.reported, simulation.passed, methods, and inputsAvailable. Unknown counts are null, not zero.",
+        bands: [
+          { min: 0, max: 20, label: "Simulations are claimed with no count, method, or result." },
+          { min: 30, max: 40, label: "A run is mentioned without enough detail to judge it." },
+          { min: 50, max: 60, label: "Some runs, tools, or results are described." },
+          { min: 70, max: 80, label: "Counts, outcomes, and tools are stated, with partial inputs." },
+          { min: 90, max: 100, label: "Counts, pass results, tools, and inputs or code are public." }
+        ]
+      },
+      {
+        id: "physics",
+        name: "Physics",
+        description: "How the account sits against known laws and current understanding, and how well the work addresses any clash.",
+        weight: 1.3,
+        guidance: "Name the laws you actually used, such as conservation of energy, momentum, thermodynamics, or electromagnetism. Classify as CONSISTENT, EXTENDS, or CHALLENGES. Physics defines what works: score the match to those laws and the accounting, not whether the effect has been measured. EXTENDS means the work widens current understanding while staying inside the known laws: a new mechanism that operates within those laws, an untested regime, or a boundary the laws already allow. EXTENDS is not a law-break and never triggers the ceiling. CHALLENGES means the paper contradicts a specific established law. Name that law in physics.laws and quote the contradicting passage in physics.contradictingQuote. If the paper gives a mechanism, a stated boundary condition, or a reconciling argument, set physics.clashAccount to accounted. Set physics.clashAccount to none only when the paper gives no such account. An unaccounted break is all of: classification CHALLENGES, a named law, that quote, clashAccount none, and a physics score of 20 or below. That is a real break, not an extension of understanding. AIR then caps the overall at 50, keeps the verdict no better than major-revision, and shows an unaccounted law-break flag with the quote. A clash the paper accounts for does not trigger it. A missing quote does not trigger it. CHALLENGES is not an automatic fail when the work accounts for the clash. Put the class in physics.classification.",
+        bands: [
+          { min: 0, max: 20, label: "A clash with a named law is left unaddressed." },
+          { min: 30, max: 40, label: "A possible clash is noted weakly, or units and laws are muddled." },
+          { min: 50, max: 60, label: "Consistent enough, or a challenge with a partial account." },
+          { min: 70, max: 80, label: "Laws are named and the account matches them, or a challenge is met with a clear accounting." },
+          { min: 90, max: 100, label: "A careful match to named laws, with the passages a physicist can check." }
+        ]
+      },
+      {
+        id: "estimated-value",
+        name: "Estimated value",
+        description: "An AI estimate of the market the claim would address if it held: addressable market, units, value per unit, and overall financial benefit.",
+        weight: 0.7,
+        guidance: "Always label this as an AI estimate and score it as if the claims held. The paper does not need to contain market facts: it is not a business plan. When it has none, size the addressable market in orders of magnitude from the use the paper names, using your general knowledge, and label every such figure 'reviewer estimate from general knowledge, not from the paper'. Give low, central, and high ranges and list the assumptions. Default confidence is low, and low confidence is where missing market facts belong. Do not lower the score because market facts are missing or because the claim is unproven. Mark 'not estimated' only when no user or market can be identified at all. Never present a figure as a fact or as investment advice.",
+        bands: [
+          { min: 0, max: 20, label: "No identifiable user or market, or a money claim with no assumption a reader can see." },
+          { min: 30, max: 40, label: "A niche or vague market story, even if the claim held." },
+          { min: 50, max: 60, label: "A defined sector with a scoped benefit. Ranges are wide." },
+          { min: 70, max: 80, label: "A large market (billions per year). Ranges and assumptions are explicit and tied to what the claim does." },
+          { min: 90, max: 100, label: "A market on the scale of a major global industry. Ranges, units, and assumptions are explicit, easy to revise, and tied to what the claim does." }
+        ]
+      },
+      {
+        id: "global-goals",
+        name: "Global goals",
+        description: "Which documented public goals the work would address if the claims held, how directly, and what contribution the record supports.",
+        weight: 1,
+        guidance: "Use only the documented goals listed in this prompt (criteria/global-goals-2026.2.json). Score as if the claims hold. Do not cap the level because the work is early-stage, at a low technology readiness level, or unmeasured. For each goal set a level. direct: the claim's own main function is what the goal calls for (for example, generating clean power for SDG 7), and the text, or a calculation from the text's own figures, bounds the contribution if the claim held. partial: a significant secondary effect, or a main function with no bound. indirect: an enabling effect through other work. none: no link. Quote the passage that creates the link. Do not award direct alignment for a slogan. This score is a bonus: it never changes overallScore, ideaScore, or the band, and a work that addresses none of these goals can still score well; say that plainly.",
+        bands: [
+          { min: 0, max: 20, label: "A goal is claimed with no link in the text." },
+          { min: 30, max: 40, label: "A loose or indirect link to one goal." },
+          { min: 50, max: 60, label: "One goal is addressed in part, or directly with no bound on the contribution, with a passage." },
+          { min: 70, max: 80, label: "One or more goals are addressed directly, the contribution is bounded from the record's own figures, and the limit of that claim is stated." },
+          { min: 90, max: 100, label: "Direct links to several goals, with bounded estimates of contribution a reader can check." }
+        ]
+      },
+      {
+        id: "clarity",
+        name: "Clarity of claims",
+        description: "A reader can point to what is claimed, for whom, and under which conditions.",
+        weight: 0.8,
+        guidance: "Look for an explicit claim and what would count as it being wrong. Quote that sentence. This criterion stays strict. A claim that cannot be restated, or conditions that shift between revisions, lower it.",
+        bands: [
+          { min: 0, max: 20, label: "No proposition a reader can restate." },
+          { min: 30, max: 40, label: "The claim is cloudy or unbounded." },
+          { min: 50, max: 60, label: "The claim can be restated, with fuzzy edges." },
+          { min: 70, max: 80, label: "Claim, scope, and conditions are clear." },
+          { min: 90, max: 100, label: "A stranger can point to the sentence that carries the claim." }
+        ]
+      },
+      {
+        id: "consistency",
+        name: "Internal consistency",
+        description: "Numbers, units, and derivations agree with each other across the record.",
+        weight: 0.9,
+        guidance: "Check units and whether a later section contradicts an earlier one. If there are no quantities, score the consistency of the qualitative claims and say so. This criterion stays strict. Earlier values clearly marked as superseded are a small loose end. Contradictions or stale numbers that are not marked as superseded lower it heavily.",
+        bands: [
+          { min: 0, max: 20, label: "The record contradicts itself on a point the conclusion needs." },
+          { min: 30, max: 40, label: "Units or steps conflict and are not resolved." },
+          { min: 50, max: 60, label: "Mostly consistent, with a loose end." },
+          { min: 70, max: 80, label: "Numbers and claims agree across the files you read." },
+          { min: 90, max: 100, label: "Units, derivations, and later sections match." }
+        ]
+      },
+      {
+        id: "evidence-labelling",
+        name: "Evidence and speculation",
+        description: "Observations, calculations, and speculation are labelled as what they are.",
+        weight: 1,
+        guidance: "A reader should be able to tell a measurement from a hypothesis from a hope. Penalise results language used for unrun experiments. This criterion stays strict. Honestly stating that nothing is measured scores well here. Results language for unrun experiments, and predicted output presented as delivered, score badly.",
+        bands: [
+          { min: 0, max: 20, label: "Hope is written as a result." },
+          { min: 30, max: 40, label: "Labels slip on claims the conclusion needs." },
+          { min: 50, max: 60, label: "Most claims are labelled, with one blur." },
+          { min: 70, max: 80, label: "Evidence and speculation are easy to separate." },
+          { min: 90, max: 100, label: "Every strong conclusion is marked as measured, derived, or still open." }
+        ]
+      },
+      {
+        id: "availability",
+        name: "Data and code availability",
+        description: "The artefacts needed to check the work are public, or their absence is explained.",
+        weight: 0.4,
+        guidance: "Use the Zenodo files and the text. A public file that does not match the claim is not availability.",
+        bands: [
+          { min: 0, max: 20, label: "The check depends on artefacts that are missing and unexplained." },
+          { min: 30, max: 40, label: "Files exist but do not match the claim." },
+          { min: 50, max: 60, label: "Some of the needed files are public." },
+          { min: 70, max: 80, label: "A reader can find the data or code the claim uses." },
+          { min: 90, max: 100, label: "Data, code, or a justified absence is public and identified." }
+        ]
+      },
+      {
+        id: "limitations",
+        name: "Limitations",
+        description: "The record says how it could fail and what it does not show.",
+        weight: 0.6,
+        guidance: "Look for limits and alternative explanations. A limitation that only asks for more funding scores low. A plain statement that nothing has been measured yet is a limit, not a flaw. Score whether the limits are specific and tied to the claim.",
+        bands: [
+          { min: 0, max: 20, label: "No limit is stated where the claim is strong." },
+          { min: 30, max: 40, label: "A limit is decorative." },
+          { min: 50, max: 60, label: "A real limit is named, without a consequence." },
+          { min: 70, max: 80, label: "Limits are specific and tied to the claim." },
+          { min: 90, max: 100, label: "The record says what it does not show and what would falsify it." }
+        ]
+      },
+      {
+        id: "proof-status",
+        name: "Proof and measurement status",
+        description: "How far the central claims have been shown by measurement, independent replication, or a checked proof, as opposed to predicted, simulated, or derived only. Worth at most 5 points of the overall.",
+        weight: 0.5,
+        guidance: "This is the only criterion where being unproven costs anything, and it costs at most 5 of the 100. Score what the record shows has actually been measured or proved. Device or empirical work: measurements with data and uncertainty. Theory: a derivation or proof that has been checked. Data or reference work: the artefact validated or reproduced. Roadmap or report: cited results behind its claims. Predicted, simulated, calculated, or assumption-derived results are not measurements and sit at the bottom anchors however good they are. Do not credit results the text only says were obtained without showing data. AIR caps this credit by evidence-labelling, consistency, and physics, so mislabelled, inconsistent, or law-breaking results do not earn it. Do not use this score to adjust any other criterion.",
+        bands: [
+          { min: 0, max: 20, label: "Nothing is measured or proved. Every result is predicted, simulated, or derived from stated assumptions." },
+          { min: 30, max: 40, label: "Component-level or preliminary measurements, or a derivation checked only by its authors in part." },
+          { min: 50, max: 60, label: "The central claim measured once at small scale, or a proof checked in full by its authors, with data public and thin uncertainty." },
+          { min: 70, max: 80, label: "The central claim measured with uncertainty and controls, or a proof checked independently." },
+          { min: 90, max: 100, label: "An independently replicated measurement, or a formally verified or independently confirmed proof." }
+        ]
+      }
+    ]
+  };
+
   // src/domain/criteria.ts
   function round2(n) {
     return Math.round(n * 100) / 100;
@@ -987,6 +1255,7 @@
     }
     const schemaRaw = typeof input.reportSchema === "string" ? input.reportSchema : "0.1";
     if (schemaRaw !== "0.1" && schemaRaw !== "0.2") errors.push("reportSchema must be 0.1 or 0.2.");
+    const aggregation = parseAggregation(input.aggregation, seen, errors);
     if (errors.length) return { ok: false, errors };
     return {
       ok: true,
@@ -999,13 +1268,97 @@
         recommendationCategories,
         ideaCriterionIds,
         criteria,
-        reportSchema: schemaRaw === "0.2" ? "0.2" : "0.1"
+        reportSchema: schemaRaw === "0.2" ? "0.2" : "0.1",
+        ...aggregation ? { aggregation } : {}
       }
+    };
+  }
+  function idList(value, errors, path, known) {
+    const list = stringList(value, errors, path);
+    if (!list) return null;
+    for (const id of list) {
+      if (!known.has(id)) errors.push(`${path} refers to unknown criterion ${id}.`);
+    }
+    return list;
+  }
+  function parseAggregation(value, known, errors) {
+    if (value === void 0) return void 0;
+    if (!isRecord(value)) {
+      errors.push("aggregation must be an object.");
+      return void 0;
+    }
+    const qualityCap = Number(value.qualityCap);
+    const proofMaxPoints = Number(value.proofMaxPoints);
+    const proofCriterionId = typeof value.proofCriterionId === "string" ? value.proofCriterionId.trim() : "";
+    const margin = isRecord(value.scaleGate) ? Number(value.scaleGate.margin) : NaN;
+    if (!Number.isFinite(qualityCap) || qualityCap <= 0) errors.push("aggregation.qualityCap must be above 0.");
+    if (!Number.isFinite(proofMaxPoints) || proofMaxPoints < 0) errors.push("aggregation.proofMaxPoints must be 0 or more.");
+    if (Number.isFinite(qualityCap) && Number.isFinite(proofMaxPoints) && qualityCap + proofMaxPoints > 100) {
+      errors.push("aggregation qualityCap plus proofMaxPoints must not exceed 100.");
+    }
+    if (!proofCriterionId || !known.has(proofCriterionId)) errors.push("aggregation.proofCriterionId must name a criterion.");
+    if (!Number.isFinite(margin) || margin < 0) errors.push("aggregation.scaleGate.margin must be 0 or more.");
+    const proofGatedBy = idList(value.proofGatedBy, errors, "aggregation.proofGatedBy", known) ?? [];
+    const bonusCriterionIds = idList(value.bonusCriterionIds, errors, "aggregation.bonusCriterionIds", known) ?? [];
+    const scaleCriterionIds = idList(value.scaleCriterionIds, errors, "aggregation.scaleCriterionIds", known) ?? [];
+    const gatedBy = isRecord(value.scaleGate) ? idList(value.scaleGate.gatedBy, errors, "aggregation.scaleGate.gatedBy", known) ?? [] : [];
+    if (!proofGatedBy.length || !scaleCriterionIds.length || !gatedBy.length) return void 0;
+    return {
+      method: typeof value.method === "string" ? value.method : "capped-quality-plus-proof",
+      qualityCap,
+      proofCriterionId,
+      proofMaxPoints,
+      proofGatedBy,
+      bonusCriterionIds,
+      scaleCriterionIds,
+      scaleGate: { gatedBy, margin }
     };
   }
   var BONUS_CRITERION_ID = "global-goals";
   function isBonusCriterion(criterionId) {
     return criterionId === BONUS_CRITERION_ID;
+  }
+  var LAW_BREAK_OVERALL_CAP = 50;
+  function unaccountedLawBreak(physics, physicsScore) {
+    if (!physics || physics.classification !== "CHALLENGES") return null;
+    if (physics.clashAccount !== "none") return null;
+    const law = physics.laws.map((item) => item.trim()).find(Boolean) ?? "";
+    const quote = physics.contradictingQuote?.trim() ?? "";
+    if (!law || !quote) return null;
+    if (typeof physicsScore !== "number" || !Number.isFinite(physicsScore) || physicsScore > 20) return null;
+    return { law, quote };
+  }
+  function scoreValue(scores, id) {
+    const found = scores.find((item) => item.criterionId === id);
+    return found && Number.isFinite(found.score) ? found.score : void 0;
+  }
+  function gatedScores(scores, criteria) {
+    const aggregation = criteria.aggregation;
+    if (!aggregation) return scores;
+    const present = new Set(criteria.criteria.map((item) => item.id));
+    const gates = aggregation.scaleGate.gatedBy.filter((id) => present.has(id)).map((id) => scoreValue(scores, id)).filter((value) => typeof value === "number");
+    const cap = gates.length ? Math.min(...gates) + aggregation.scaleGate.margin : Number.POSITIVE_INFINITY;
+    return scores.map(
+      (score) => aggregation.scaleCriterionIds.includes(score.criterionId) ? { ...score, score: Math.min(score.score, cap) } : score
+    );
+  }
+  function overallFor(scores, criteria, physics) {
+    const aggregation = criteria.aggregation;
+    if (!aggregation) return weightedMean(scores, criteria);
+    const skip = /* @__PURE__ */ new Set([aggregation.proofCriterionId, ...aggregation.bonusCriterionIds]);
+    const qualityIds = criteria.criteria.map((item) => item.id).filter((id) => !skip.has(id));
+    const quality = weightedMean(gatedScores(scores, criteria), criteria, qualityIds);
+    if (quality === null) return null;
+    const proof = scoreValue(scores, aggregation.proofCriterionId);
+    const proofGates = aggregation.proofGatedBy.filter((id) => criteria.criteria.some((item) => item.id === id)).map((id) => scoreValue(scores, id)).filter((value) => typeof value === "number");
+    const proofEffective = typeof proof === "number" ? Math.min(proof, ...proofGates.length ? proofGates : [proof]) : 0;
+    let overall = Math.min(quality, aggregation.qualityCap) + aggregation.proofMaxPoints / 100 * proofEffective;
+    if (unaccountedLawBreak(physics, scoreValue(scores, "physics"))) overall = Math.min(overall, LAW_BREAK_OVERALL_CAP);
+    return round2(Math.min(criteria.scale.max, overall));
+  }
+  function ideaFor(scores, criteria) {
+    if (!criteria.aggregation) return weightedMean(scores, criteria, criteria.ideaCriterionIds);
+    return weightedMean(gatedScores(scores, criteria), criteria, criteria.ideaCriterionIds);
   }
   function weightedMean(scores, criteria, ids) {
     const wanted = new Set(ids ?? criteria.criteria.map((item) => item.id));
@@ -1035,8 +1388,9 @@ ${parsed2.errors.join("\n")}`);
     return parsed2.criteria;
   }
   var airCriteriaV01 = load(air_v0_1_default, "AIR v0.1");
-  var airCriteriaV02 = load(air_v0_2_default, "AIR v0.2");
-  var officialCriteria = airCriteriaV02;
+  var airCriteriaV02 = load(air_v0_2_default, "AIR v0.2.0");
+  var airCriteriaV021 = load(air_v0_2_1_default, "AIR v0.2.1");
+  var officialCriteria = airCriteriaV021;
 
   // src/domain/profiles.ts
   var NO_PROJECT_VALUE_PRINCIPLE = "Estimated project value is not scored for this profile. Do not invent a market figure. Accept means the work is sound as it stands.";
@@ -1060,12 +1414,14 @@ ${parsed2.errors.join("\n")}`);
         "evidence-labelling": 1,
         limitations: 0.9,
         physics: 0.8,
-        impact: 0.7
+        impact: 0.7,
+        "proof-status": 0.5
       },
       ideaCriterionIds: ["clarity", "world-class"],
       guidance: {
         impact: "Score the intellectual consequence if the argument holds, not a market. Quote the sentence that says what changes.",
         testability: "A theory is testable by derivation, counterexample, or a stated observation. Score that check, not a laboratory the claim does not need.",
+        "proof-status": "A derivation or proof checked in full, or independently checked.",
         physics: "If the claim is not physical, say so and score how clearly the text stays inside its class. Do not mark a proof down for lacking a device."
       }
     },
@@ -1082,12 +1438,14 @@ ${parsed2.errors.join("\n")}`);
         limitations: 1,
         testability: 0.8,
         impact: 0.6,
-        "global-goals": 0.4
+        "global-goals": 0.4,
+        "proof-status": 0.5
       },
       ideaCriterionIds: ["availability", "clarity"],
       guidance: {
         availability: "Score whether the data, code, or reference file is public and matches the claim. Figures that were not read are not missing data unless the claim depends on the image itself.",
         impact: "Score who can use the dataset or reference, not a product market.",
+        "proof-status": "The dataset or reference validated or reproduced.",
         "global-goals": "Optional recognition. Score the enabling value when the dataset or reference helps a documented public goal. This score is a bonus and is not part of the overall."
       }
     },
@@ -1105,12 +1463,14 @@ ${parsed2.errors.join("\n")}`);
         consistency: 0.8,
         testability: 0.7,
         "global-goals": 0.8,
-        availability: 0.5
+        availability: 0.5,
+        "proof-status": 0.5
       },
       ideaCriterionIds: ["impact", "clarity"],
       guidance: {
         feasibility: "Score whether a reader can follow the path the report describes. A missing prototype is not a fail when the work is a map, not a build.",
         impact: "Score the benefit the report itself traces, not an estimated sale price.",
+        "proof-status": "Cited measured results behind the roadmap's claims.",
         "global-goals": "Optional recognition. Score a documented public goal the report helps, including by enabling other work. This score is a bonus and is not part of the overall."
       }
     },
@@ -1129,11 +1489,13 @@ ${parsed2.errors.join("\n")}`);
         physics: 0.7,
         simulation: 0.5,
         impact: 0.6,
-        "world-class": 0.6
+        "world-class": 0.6,
+        "proof-status": 0.5
       },
       ideaCriterionIds: ["testability", "evidence-labelling"],
       guidance: {
-        testability: "Score the measurement, stopping rule, and what would count as a failed check. Untested is not the same as wrong, but a result claim needs the check that was run.",
+        testability: "Score the written measurement, stopping rule, and what would count as a failed check. Untested is not the same as wrong. Whether that check has been run is scored only in proof-status.",
+        "proof-status": "The measurement that was run. This is where a result claim needs its check.",
         impact: "Score what the study changes for a reader, not a funding total."
       }
     }
@@ -1195,7 +1557,7 @@ ${parsed2.errors.join("\n")}`);
   }
   function describeScoring(input) {
     const scale = input.criteria.scale.max >= 100 ? 100 : input.criteria.scale.max <= 5 ? 5 : 10;
-    const internalRaw = weightedMean(input.scores, input.criteria);
+    const internalRaw = overallFor(input.scores, input.criteria, input.physics);
     const internal = internalRaw === null ? null : toBoard(internalRaw, scale);
     const stated = input.statedOverall === null ? null : toBoard(input.statedOverall, scale);
     const reasons = [];
@@ -2847,8 +3209,11 @@ ${sheet}`;
     const blocked = scores.some((score, index) => score === null && !isBonusCriterion(criteria.criteria[index]?.id ?? ""));
     if (errors.length || blocked) return { ok: false, errors };
     const ready = scores.filter((score) => score !== null);
-    const overall = weightedMean(ready, criteria);
-    const idea = weightedMean(ready, criteria, criteria.ideaCriterionIds);
+    const v2Physics = v2.physics;
+    const overall = overallFor(ready, criteria, v2Physics);
+    const idea = ideaFor(ready, criteria);
+    const physicsScore = ready.find((score) => score.criterionId === "physics")?.score;
+    const lawBreak = criteria.aggregation ? unaccountedLawBreak(v2Physics, physicsScore) : null;
     if (overall === null || idea === null) return { ok: false, errors: ["Could not weight the scores."] };
     const statedRaw = Number(input.overallScore);
     const airFeedback = parseAirFeedback(input.air_feedback ?? input.airFeedback);
@@ -2856,7 +3221,8 @@ ${sheet}`;
       scores: ready,
       statedOverall: Number.isFinite(statedRaw) ? statedRaw : null,
       recommendation,
-      criteria
+      criteria,
+      physics: v2Physics
     });
     return {
       ok: true,
@@ -2875,7 +3241,8 @@ ${sheet}`;
         questionsForAuthors: questions,
         suggestedNextSteps: nextSteps,
         ...airFeedback ? { airFeedback } : {},
-        ...v2
+        ...v2,
+        ...lawBreak ? { lawBreak } : {}
       }
     };
   }
@@ -2888,7 +3255,8 @@ ${sheet}`;
       low: clip2(record.low, 80) || "not estimated",
       central: clip2(record.central, 80) || "not estimated",
       high: clip2(record.high, 80) || "not estimated",
-      unit: clip2(record.unit, 40) || fallbackUnit
+      unit: clip2(record.unit, 40) || fallbackUnit,
+      ...clip2(record.basis, 80) ? { basis: clip2(record.basis, 80) } : {}
     };
   }
   function normaliseOntology(raw) {
@@ -2919,10 +3287,13 @@ ${sheet}`;
     const classSource = clip2(physicsRaw?.classification, 80);
     const physicsClass = normalisePhysicsClass(classSource);
     if (physicsClass.assumed) fieldNotes.push(`physics.classification "${classSource || "missing"}" was read as ${physicsClass.value}.`);
+    const clashRaw = clip2(physicsRaw?.clashAccount, 20);
     const physics = {
       classification: physicsClass.value,
       laws: stringArray(physicsRaw?.laws, 8, 120),
-      howAddressed: clip2(physicsRaw?.howAddressed, 800)
+      howAddressed: clip2(physicsRaw?.howAddressed, 800),
+      contradictingQuote: clip2(physicsRaw?.contradictingQuote, 500),
+      ...clashRaw === "none" || clashRaw === "accounted" ? { clashAccount: clashRaw } : {}
     };
     physics.laws = physics.laws.filter((law) => !/^(n\/a|na|none|none used|not applicable)$/i.test(law));
     const simulationRaw = isRecord3(input.simulation) ? input.simulation : null;
@@ -2979,6 +3350,223 @@ ${sheet}`;
     }
     return validateReport(parsed2, criteria);
   }
+
+  // criteria/global-goals-2026.2.json
+  var global_goals_2026_2_default = {
+    id: "global-goals",
+    version: "2026.2",
+    name: "Documented public goals used by AIR",
+    updated: "2026-12-04",
+    note: "Statements below are limited to wording checked against the linked sources. This list is editable. It is not a ranking of governments, and a project that does not touch these goals is not a failed project.",
+    goals: [
+      {
+        id: "sdg-7",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 7 \u2014 Affordable and clean energy",
+        statement: "Ensure access to affordable, reliable, sustainable and modern energy for all. Target 7.1: by 2030, ensure universal access to affordable, reliable and modern energy services.",
+        sourceUrl: "https://sdgs.un.org/goals/goal7",
+        keywords: [
+          "energy access",
+          "electricity",
+          "clean energy",
+          "renewable",
+          "power"
+        ]
+      },
+      {
+        id: "sdg-13",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 13 \u2014 Climate action",
+        statement: "Take urgent action to combat climate change and its impacts.",
+        sourceUrl: "https://sdgs.un.org/goals/goal13",
+        keywords: [
+          "climate",
+          "emissions",
+          "greenhouse",
+          "carbon",
+          "warming"
+        ]
+      },
+      {
+        id: "sdg-9",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 9 \u2014 Industry, innovation and infrastructure",
+        statement: "Build resilient infrastructure, promote inclusive and sustainable industrialization and foster innovation.",
+        sourceUrl: "https://sdgs.un.org/goals/goal9",
+        keywords: [
+          "infrastructure",
+          "industry",
+          "innovation",
+          "manufacturing"
+        ]
+      },
+      {
+        id: "sdg-6",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 6 \u2014 Clean water and sanitation",
+        statement: "Ensure availability and sustainable management of water and sanitation for all.",
+        sourceUrl: "https://sdgs.un.org/goals/goal6",
+        keywords: [
+          "water",
+          "sanitation",
+          "irrigation",
+          "drought"
+        ]
+      },
+      {
+        id: "sdg-2",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 2 \u2014 Zero hunger",
+        statement: "End hunger, achieve food security and improved nutrition and promote sustainable agriculture.",
+        sourceUrl: "https://sdgs.un.org/goals/goal2",
+        keywords: [
+          "hunger",
+          "food",
+          "agriculture",
+          "crop",
+          "nutrition"
+        ]
+      },
+      {
+        id: "sdg-11",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 11 \u2014 Sustainable cities and communities",
+        statement: "Make cities and human settlements inclusive, safe, resilient and sustainable.",
+        sourceUrl: "https://sdgs.un.org/goals/goal11",
+        keywords: [
+          "city",
+          "cities",
+          "urban",
+          "housing",
+          "shelter"
+        ]
+      },
+      {
+        id: "sdg-12",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 12 \u2014 Responsible consumption and production",
+        statement: "Ensure sustainable consumption and production patterns.",
+        sourceUrl: "https://sdgs.un.org/goals/goal12",
+        keywords: [
+          "waste",
+          "consumption",
+          "recycling",
+          "circular",
+          "materials"
+        ]
+      },
+      {
+        id: "paris",
+        framework: "Paris Agreement",
+        name: "Paris Agreement temperature goal",
+        statement: "Holding the increase in the global average temperature to well below 2\xB0C above pre-industrial levels and pursuing efforts to limit the temperature increase to 1.5\xB0C (Article 2.1(a)).",
+        sourceUrl: "https://unfccc.int/sites/default/files/english_paris_agreement.pdf",
+        keywords: [
+          "paris",
+          "1.5",
+          "2\xB0c",
+          "2 c",
+          "temperature",
+          "climate"
+        ]
+      },
+      {
+        id: "cop28-renewables",
+        framework: "COP28 decision 1/CMA.5",
+        name: "UAE Consensus \u2014 renewables and efficiency by 2030",
+        statement: "Calls on Parties to contribute to tripling renewable energy capacity globally and doubling the global average annual rate of energy efficiency improvements by 2030 (Decision 1/CMA.5, paragraph 28(a)).",
+        sourceUrl: "https://unfccc.int/sites/default/files/resource/cma2023_16a01E.pdf",
+        keywords: [
+          "renewable",
+          "efficiency",
+          "solar",
+          "wind",
+          "capacity"
+        ]
+      },
+      {
+        id: "cop28-fossils",
+        framework: "COP28 decision 1/CMA.5",
+        name: "UAE Consensus \u2014 transitioning away from fossil fuels",
+        statement: "Calls on Parties to contribute to transitioning away from fossil fuels in energy systems, in a just, orderly and equitable manner, so as to achieve net zero by 2050 in keeping with the science (Decision 1/CMA.5, paragraph 28(d)).",
+        sourceUrl: "https://unfccc.int/sites/default/files/resource/cma2023_16a01E.pdf",
+        keywords: [
+          "fossil",
+          "coal",
+          "oil",
+          "gas",
+          "net zero",
+          "combustion"
+        ]
+      },
+      {
+        id: "iea-nze",
+        framework: "IEA Net Zero by 2050",
+        name: "IEA Net Zero by 2050 pathway",
+        statement: "The IEA Net Zero by 2050 roadmap is a pathway for the global energy sector to reach net zero CO2 emissions by 2050.",
+        sourceUrl: "https://www.iea.org/reports/net-zero-by-2050",
+        keywords: [
+          "net zero",
+          "2050",
+          "energy sector",
+          "decarbon"
+        ]
+      },
+      {
+        id: "methane-pledge",
+        framework: "Global Methane Pledge",
+        name: "Global Methane Pledge",
+        statement: "Participants commit to work together to collectively reduce global anthropogenic methane emissions across all sectors by at least 30 percent below 2020 levels by 2030. This is a collective target, not a per-country quota.",
+        sourceUrl: "https://www.globalmethanepledge.org/",
+        keywords: [
+          "methane",
+          "ch4",
+          "leak"
+        ]
+      },
+      {
+        id: "energy-access-2030",
+        framework: "UN Sustainable Development Goals",
+        name: "Universal energy access by 2030",
+        statement: "SDG target 7.1: by 2030, ensure universal access to affordable, reliable and modern energy services.",
+        sourceUrl: "https://sdgs.un.org/goals/goal7",
+        keywords: [
+          "energy access",
+          "universal access",
+          "electricity access",
+          "clean cooking"
+        ]
+      },
+      {
+        id: "sdg-3",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 3 \u2014 Good health and well-being",
+        statement: "Ensure healthy lives and promote well-being for all at all ages.",
+        sourceUrl: "https://sdgs.un.org/goals/goal3",
+        keywords: [
+          "health",
+          "disease",
+          "mortality",
+          "safety",
+          "medical",
+          "life-saving"
+        ]
+      },
+      {
+        id: "sdg-1",
+        framework: "UN Sustainable Development Goals",
+        name: "SDG 1 \u2014 No poverty",
+        statement: "End poverty in all its forms everywhere.",
+        sourceUrl: "https://sdgs.un.org/goals/goal1",
+        keywords: [
+          "poverty",
+          "income",
+          "cost of living",
+          "affordability"
+        ]
+      }
+    ]
+  };
 
   // criteria/global-goals.json
   var global_goals_default = {
@@ -3142,9 +3730,12 @@ ${sheet}`;
       }
     };
   }
-  var parsed = parseGlobalGoals(global_goals_default);
+  var parsed = parseGlobalGoals(global_goals_2026_2_default);
   if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+  var legacy = parseGlobalGoals(global_goals_default);
+  if (!legacy.ok) throw new Error(legacy.errors.join("\n"));
   var globalGoals = parsed.file;
+  var globalGoalsV2026_1 = legacy.file;
 
   // src/services/prompts.ts
   var CAREFUL_REVIEW_ENDING = "Take your time. Read the whole paper and reason it through as a careful peer reviewer: write your analysis in plain prose first, criterion by criterion, quoting the passages you rely on. There is no length limit and no rush. When your analysis is finished, end your reply with the score sheet as one JSON object inside a ```json fenced block.";
@@ -3202,10 +3793,11 @@ ${sheet}`;
       ...includeExcerpt ? ["", "Paper excerpt:", excerpt || "(The paper text is in the earlier messages.)"] : []
     ].join("\n");
   }
-  function rescorePrompt() {
+  function rescorePrompt(criteria = officialCriteria) {
     return [
-      "Score the paper again with the same AIR v0.2 rubric.",
+      `Score the paper again with the same AIR v${criteria.version} rubric.`,
       "The first score stays the official blind score. This second score is after author defence.",
+      "A defence cannot lower a score for being unproven outside proof-status.",
       "Use only the paper text in this chat. Do not invent data. Do not ask for an attachment.",
       CAREFUL_DEFENCE_ENDING,
       "Keep the same fields as the first review: summary, scores for every criterion, overallScore, and recommendation."
@@ -3228,7 +3820,7 @@ ${sheet}`;
     }
     if (options.aborted()) return { transcript, defendedText: null, stopped: true };
     options.onProgress?.("Asking for the score after author defence.");
-    const prompt = rescorePrompt();
+    const prompt = rescorePrompt(options.criteria ?? officialCriteria);
     transcript.push({ round: rounds, kind: "rescore", text: prompt });
     const defendedText = await options.send(prompt, "score after author defence", "json");
     if (options.aborted()) return { transcript, defendedText: null, stopped: true };

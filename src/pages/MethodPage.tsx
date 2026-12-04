@@ -2,7 +2,7 @@ import { Link } from "react-router-dom"
 import { publishNotices } from "../content/notices.ts"
 import { PROFILE_RANKING_NOTE } from "../domain/profiles.ts"
 import { weightLabel } from "../domain/criteria.ts"
-import { airCriteriaV02 } from "../domain/officialCriteria.ts"
+import { airCriteriaV02, officialCriteria } from "../domain/officialCriteria.ts"
 import { globalGoals } from "../domain/goals.ts"
 
 const sections = [
@@ -66,8 +66,8 @@ export function MethodPage() {
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="font-serif text-4xl">About this reading</h1>
       <p className="mt-2 text-ink-soft">
-        Open Iterative AI Peer Review & Idea Rankings scores public records with the AIR criteria (AI Review), now at version {airCriteriaV02.version}.
-        The board is a set of second opinions. It is not a journal, and a high score is not permission to rely on a claim.{" "}
+        Open Iterative AI Peer Review & Idea Rankings scores public records with the AIR criteria (AI Review), now at version {officialCriteria.version}.
+        Possible is not proven, and unproven is not wrong: proof status is the last 5%. The board is a set of second opinions. It is not a journal, and a high score is not permission to rely on a claim.{" "}
         <Link className="underline" to="/criteria">
           Read the criteria
         </Link>{" "}
@@ -100,18 +100,18 @@ export function MethodPage() {
       <p className="mt-2 text-sm leading-relaxed text-ink-soft">
         A reply can include one Grok, ChatGPT, Claude, or Gemini share link. AIR archives that link privately and gives the submitter a receipt secret, which AIR does not store. The public thread shows the written answer and a count, never the link, the chat history, or the note. The link is not scored. An issue is addressed only when the publication itself is quoted.
       </p>
-      <h2 className="mt-8 font-serif text-2xl">AIR v0.2 weights</h2>
+      <h2 className="mt-8 font-serif text-2xl">AIR v0.2.1 weights</h2>
       <ul className="mt-2 space-y-1 text-sm">
-        {airCriteriaV02.criteria.map((criterion) => (
+        {officialCriteria.criteria.map((criterion) => (
           <li key={criterion.id}>
             <span className="font-medium">{weightLabel(criterion)}</span>
           </li>
         ))}
       </ul>
       <p className="mt-3 text-sm text-ink-soft">
-        Global goals file {globalGoals.version} lists {globalGoals.goals.length} documented goals, each with a source link. Edit{" "}
-        <span className="font-medium">criteria/global-goals.json</span> when those public goals change. AIR v0.1 remains in{" "}
-        <span className="font-medium">criteria/air-v0.1.json</span>.
+        Proof and measurement is worth up to 5 points. Unproven work can reach 95. Global goals file {globalGoals.version} lists {globalGoals.goals.length} documented goals, each with a source link. The previous list stays in{" "}
+        <span className="font-medium">criteria/global-goals.json</span>. AIR v0.2.0 remains in{" "}
+        <span className="font-medium">criteria/air-v0.2.json</span> and AIR v0.1 in <span className="font-medium">criteria/air-v0.1.json</span>. Stored {airCriteriaV02.version} readings keep that version's scores.
       </p>
       <div className="mt-6 space-y-3">
         {sections.map((section) => (

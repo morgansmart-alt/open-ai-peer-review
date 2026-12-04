@@ -17,6 +17,7 @@ export interface ReviewCard {
   feedback?: { label: string; text: string }[]
   model?: string
   notice?: string
+  lawBreakNote?: string
 }
 
 export interface HistoryItem {
@@ -373,6 +374,10 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
       const tone = defenceFailed ? "warn" : included ? "note" : model.result.notice.startsWith("Full text unavailable") || model.result.notice.startsWith("Abstract only") ? "note" : "mismatch"
       const note = el(card, "p", defenceFailed ? model.result.notice.slice(model.result.notice.indexOf("Defence step failed:")) : model.result.notice, tone)
       note.id = defenceFailed ? "defence-notice" : "text-page-note"
+    }
+    if (model.result.lawBreakNote) {
+      const flag = el(card, "p", model.result.lawBreakNote, "warn")
+      flag.id = "law-break"
     }
     if (model.result.verdictNote) {
       const note = el(card, "p", model.result.verdictNote, "note")

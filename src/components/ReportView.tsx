@@ -101,6 +101,7 @@ export function ReportView({
         <h3 className="mt-1 font-serif text-2xl">{categoryLabel(criteria, verdictId)}</h3>
         <p className="mt-2 text-sm text-ink-soft">
           Overall {formatScore(overallShown)} / 100 · Idea {formatScore(shown(report.ideaScore))} / 100
+          {report.lawBreak ? ` · Unaccounted law-break: ${report.lawBreak.law}. “${report.lawBreak.quote}”` : ""}
           {criteria.version.startsWith("0.1") ? " · AIR v0.1" : ""}
         </p>
         {report.reading && (

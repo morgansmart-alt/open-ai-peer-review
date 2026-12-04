@@ -1,4 +1,5 @@
-import raw from "../../criteria/global-goals.json" with { type: "json" }
+import raw from "../../criteria/global-goals-2026.2.json" with { type: "json" }
+import legacyRaw from "../../criteria/global-goals.json" with { type: "json" }
 import type { GoalLevel } from "./types.ts"
 
 export interface GlobalGoal {
@@ -69,8 +70,13 @@ export function parseGlobalGoals(input: unknown): { ok: true; file: GlobalGoalsF
 
 const parsed = parseGlobalGoals(raw)
 if (!parsed.ok) throw new Error(parsed.errors.join("\n"))
+const legacy = parseGlobalGoals(legacyRaw)
+if (!legacy.ok) throw new Error(legacy.errors.join("\n"))
 
+/** Goals used for a new reading. */
 export const globalGoals: GlobalGoalsFile = parsed.file
+/** The 2026.1 list. Stored readings that named it keep this file in the repo. */
+export const globalGoalsV2026_1: GlobalGoalsFile = legacy.file
 
 const rank: Record<GoalLevel, number> = { none: 0, indirect: 1, partial: 2, direct: 3 }
 
