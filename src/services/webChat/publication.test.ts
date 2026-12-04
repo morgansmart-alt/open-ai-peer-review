@@ -3,7 +3,7 @@ import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { normalizeZenodoRecord } from "../zenodo.ts"
 import { webChatModelId } from "./chatModel.ts"
 import { choosePaperTextUrl } from "./paperText.ts"
-import { classifyPublication, normalizePublicationLink, previewFromCrossref, previewFromZenodo, resolvePublication, shouldUseFetchedText, textMatchesPaper, type FetchLike } from "./publication.ts"
+import { classifyPublication, doiFromOpenResearchPage, normalizePublicationLink, previewFromCrossref, previewFromZenodo, resolvePublication, shouldUseFetchedText, textFromArticleXml, textMatchesPaper, type FetchLike } from "./publication.ts"
 import { storedLocalReview } from "./standalone.ts"
 import { submissionFromReview, validateWebChatSubmission } from "./submission.ts"
 
@@ -59,6 +59,8 @@ describe("publication links", () => {
     expect(normalizePublicationLink("http://https://zenodo.org/records/437445")).toBe("https://zenodo.org/records/437445")
     expect(classifyPublication("https://https://zenodo.org/records/437445")).toMatchObject({ kind: "zenodo", recordId: "437445" })
     expect(classifyPublication("10.12688/openreseurope.19781.1").kind).toBe("doi")
+    expect(classifyPublication("https://open-research-europe.ec.europa.eu/articles/6-221/v2")).toMatchObject({ kind: "ore" })
+    expect(classifyPublication("https://ore.eu/article/view/1416/version/2372")).toMatchObject({ kind: "ore" })
     const ore = previewFromCrossref("10.12688/openreseurope.19781.1", {
       title: ["Cell motility influences microfluidics capturing in scRNA-seq"],
       author: [{ given: "Lara", family: "López-Escobar" }],
@@ -118,6 +120,53 @@ describe("publication links", () => {
     const pdf = await resolvePublication("https://example.com/notes.pdf", fetcher)
     expect(pdf.filename).toBe("notes.pdf")
     expect(pdf.pdfUrl).toBe("https://example.com/notes.pdf")
+  })
+
+  it("resolves an Open Research Europe article page and its ore.eu redirect to the journal XML", async () => {
+    const html = `<html><title>Hidden processing drivers of thermoelectric performance in tetrahedrites | Open Research Europe</title><a href="https://doi.org/10.12688/openreseurope.24147.2">10.12688/openreseurope.24147.2</a></html>`
+    expect(doiFromOpenResearchPage(html)).toBe("10.12688/openreseurope.24147.2")
+    const fetcher: FetchLike = async (url) => {
+      if (url.includes("open-research-europe.ec.europa.eu/articles/6-221") || url.includes("ore.eu/article/view/1416")) {
+        return jsonResponse("https://ore.eu/article/view/1416/version/2372", html)
+      }
+      if (url.startsWith("https://api.crossref.org/works/")) {
+        return jsonResponse(url, {
+          message: {
+            title: ["Hidden processing drivers of thermoelectric performance in tetrahedrites"],
+            author: [{ given: "Ada", family: "Lovelace" }],
+            license: [{ URL: "https://creativecommons.org/licenses/by/4.0/" }],
+            link: [
+              { URL: "https://open-research-europe.ec.europa.eu/articles/6-221/v2/xml", "content-type": "application/xml" },
+              { URL: "https://ore.eu/ore/article/download/1416/version/2372/1", "content-type": "application/pdf" },
+            ],
+            abstract: "<jats:p>Tetrahedrite processing changes the thermoelectric figure.</jats:p>",
+          },
+        })
+      }
+      return jsonResponse(url, "", 404)
+    }
+    for (const link of ["https://open-research-europe.ec.europa.eu/articles/6-221/v2", "https://ore.eu/article/view/1416/version/2372"]) {
+      const preview = await resolvePublication(link, fetcher)
+      expect(preview.doi).toBe("10.12688/openreseurope.24147.2")
+      expect(preview.title).toContain("tetrahedrites")
+      expect(preview.xmlUrl).toBe("https://open-research-europe.ec.europa.eu/articles/6-221/v2/xml")
+      expect(preview.pdfUrl).toBe("")
+    }
+  })
+
+  it("keeps Open Research Europe back matter in the text that is sent", () => {
+    const xml = [
+      "<article>",
+      "<front><article-title>Tetrahedrites</article-title><p>Front abstract text about the figure of merit.</p></front>",
+      "<body><p>The body measures the thermoelectric figure of merit.</p></body>",
+      "<back><ref-list><ref>Smith 2019 thermoelectric reference.</ref></ref-list><sec><title>Data availability</title><p>The data are on Zenodo.</p></sec></back>",
+      "</article>",
+    ].join("")
+    const text = textFromArticleXml(xml)
+    expect(text).toContain("The body measures the thermoelectric figure of merit.")
+    expect(text).toContain("Smith 2019 thermoelectric reference.")
+    expect(text).toContain("The data are on Zenodo.")
+    expect(text.length).toBeGreaterThan("The body measures the thermoelectric figure of merit.".length)
   })
 
   it("sends a Grok on X review that started from a Zenodo link, even when the text page is down", async () => {

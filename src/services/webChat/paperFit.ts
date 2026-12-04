@@ -9,7 +9,7 @@ export const TEXT_PAGE_LIMIT = 2_000_000
  */
 export const GROK_X_MESSAGE_CHARS = 80_000
 /** A paper part that does not get a new OK within this time is sent once more. */
-export const PART_REPLY_TIMEOUT_MS = 90_000
+export const PART_REPLY_TIMEOUT_MS = 45_000
 
 export function packTextPage(full: string, limit = TEXT_PAGE_LIMIT): { body: string; total: number } {
   if (full.length <= limit) return { body: full, total: full.length }

@@ -13,7 +13,7 @@ import {
   suggestCriterionProfile,
 } from "./profiles.ts"
 import { buildRanking } from "./ranking.ts"
-import { criteriaForReview, recommendationMatchesBand } from "./scoring.ts"
+import { criteriaForReview, expectedVerdict, recommendationMatchesBand, verdictBandNote } from "./scoring.ts"
 import type { AirDatabase, StoredReview } from "./types.ts"
 
 function scored(criteriaIds: string[], score: number) {
@@ -160,6 +160,9 @@ describe("criterion profiles", () => {
     expect(recommendationMatchesBand("revise", 79.74)).toBe(false)
     expect(recommendationMatchesBand("accept", 79.4)).toBe(false)
     expect(recommendationMatchesBand("accept", 70)).toBe(false)
+    expect(expectedVerdict(72.61)).toBe("revise")
+    expect(recommendationMatchesBand("encourage", 72.61)).toBe(false)
+    expect(verdictBandNote("encourage", 72.61)).toBe("The model said encourage. The band for 73 is revise.")
     const old = review({ id: "old", score: 80 })
     const theory = review({ id: "theory", criterionProfile: "theory", recordId: "2", doi: "10.5281/zenodo.2", score: 80, title: "Proof" })
     expect(criteriaForReview(old).criteria).toHaveLength(officialCriteria.criteria.length)

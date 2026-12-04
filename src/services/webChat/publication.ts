@@ -54,6 +54,7 @@ export type PublicationRef =
   | { kind: "doi"; doi: string; url: string }
   | { kind: "arxiv"; id: string; absUrl: string; pdfUrl: string }
   | { kind: "pdf"; pdfUrl: string }
+  | { kind: "ore"; url: string }
   | { kind: "unknown" }
 
 /** Collapse a doubled scheme from a laggy paste, such as https://https://zenodo.org/… */
@@ -78,7 +79,14 @@ export function classifyPublication(input: string): PublicationRef {
     return { kind: "doi", doi, url: `https://doi.org/${doi}` }
   }
   if (/^https?:\/\/\S+\.pdf(?:\?\S*)?$/i.test(raw)) return { kind: "pdf", pdfUrl: raw }
+  if (/open-research-europe\.ec\.europa\.eu\/articles\/\d+-\d+/i.test(raw) || /(?:^|\/\/)ore\.eu\/(?:legacy\/articles\/|article\/view\/)/i.test(raw)) {
+    return { kind: "ore", url: raw }
+  }
   return { kind: "unknown" }
+}
+
+export function doiFromOpenResearchPage(html: string): string {
+  return html.match(/10\.12688\/openreseurope\.\d+\.\d+/)?.[0] ?? ""
 }
 
 export function previewFromZenodo(record: ZenodoRecord): PublicationPreview {
@@ -152,6 +160,13 @@ export async function resolvePublication(input: string, fetcher: FetchLike): Pro
   if (ref.kind === "pdf") {
     return { title: filenameFrom(ref.pdfUrl), authors: [], doi: "", url: ref.pdfUrl, pdfUrl: ref.pdfUrl, filename: filenameFrom(ref.pdfUrl) }
   }
+  if (ref.kind === "ore") {
+    const page = await fetcher(ref.url, { redirect: "follow" })
+    if (!page.ok) throw new Error(`That Open Research Europe page returned ${page.status}.`)
+    const doi = doiFromOpenResearchPage(await page.text())
+    if (!doi) throw new Error("That Open Research Europe page did not include a DOI.")
+    return openAccessPreview(doi, fetcher)
+  }
   const landed = await fetcher(ref.url, { redirect: "follow" })
   const finalUrl = landed.url || ref.url
   const next = classifyPublication(finalUrl)
@@ -176,8 +191,6 @@ export function openResearchLinks(doi: string, work: CrossrefWork): { xmlUrl: st
 
 export function textFromArticleXml(xml: string): string {
   return xml
-    .replace(/<back[\s\S]*<\/back>/gi, " ")
-    .replace(/<ref-list[\s\S]*<\/ref-list>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")

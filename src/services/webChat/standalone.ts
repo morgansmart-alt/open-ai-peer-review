@@ -226,6 +226,13 @@ export function rememberedSendState(
   return state === "published" || state === "duplicate" ? state : ""
 }
 
+function shownVerdict(criteria: ReturnType<typeof criteriaForReview>, modelSaid: string, band: string): string {
+  const bandLabel = categoryLabel(criteria, band)
+  const modelLabel = categoryLabel(criteria, modelSaid)
+  if (!modelSaid || modelSaid === band || bandLabel === modelLabel) return bandLabel
+  return `${bandLabel} · model said ${modelLabel}`
+}
+
 export function resultCard(review: StoredReview): {
   title: string
   overall: number
@@ -257,7 +264,7 @@ export function resultCard(review: StoredReview): {
   return {
     title: review.title,
     overall: check.internal ?? rankedBoardScore(review),
-    recommendation: categoryLabel(criteria, check.shownRecommendation),
+    recommendation: shownVerdict(criteria, review.report.recommendation, check.shownRecommendation),
     summary: review.report.summary,
     mismatch: check.mismatch ? `Scoring mismatch, needs re-check. ${check.reason ?? ""}`.trim() : null,
     verdictNote: check.verdictNote,
