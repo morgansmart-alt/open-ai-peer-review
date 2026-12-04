@@ -11,7 +11,7 @@ import type { CriteriaSet, Criterion } from "./types.ts"
  * Global goals is optional recognition and is left out of that mean for every profile.
  */
 export const PROFILE_RANKING_NOTE =
-  "Human reviews and AI readings use the same 0–100 scale. The board score is the weighted mean of the criteria in that reading's profile, then shown out of 100. Global goals is optional recognition. It is shown as a bonus and left out of that mean for every profile. A reading with no profile uses the device or engineering weights, which are the AIR v0.2 weights, so older readings rank as they did. A different profile changes which criteria enter the mean. It does not change the scale, so a 70 on a theory paper and a 70 on a device proposal sit the same distance from the board's prior of 50. Sub-scores that a profile does not use are left blank."
+  "Human reviews and AI readings use the same 0–100 scale. From AIR v0.2.1 the overall is that weighted mean, capped at 95, plus up to 5 points for proof and measurement. Possible is not proven, and unproven is not wrong: proof status is the last 5%. Global goals is optional recognition. It is shown as a bonus and left out of that mean, and out of the idea score, for every profile. A reading stored as v0.2.0 keeps the v0.2.0 weights. A reading with no profile uses the device or engineering weights. A different profile changes which criteria enter the mean. It does not change the scale, so a 70 on a theory paper and a 70 on a device proposal sit the same distance from the board's prior of 50. Sub-scores that a profile does not use are left blank."
 
 export const CRITERION_PROFILE_IDS = ["device", "theory", "data", "roadmap", "empirical"] as const
 
@@ -53,11 +53,13 @@ export const CRITERION_PROFILES: CriterionProfile[] = [
       limitations: 0.9,
       physics: 0.8,
       impact: 0.7,
+      "proof-status": 0.5,
     },
     ideaCriterionIds: ["clarity", "world-class"],
     guidance: {
       impact: "Score the intellectual consequence if the argument holds, not a market. Quote the sentence that says what changes.",
       testability: "A theory is testable by derivation, counterexample, or a stated observation. Score that check, not a laboratory the claim does not need.",
+      "proof-status": "A derivation or proof checked in full, or independently checked.",
       physics: "If the claim is not physical, say so and score how clearly the text stays inside its class. Do not mark a proof down for lacking a device.",
     },
   },
@@ -75,12 +77,14 @@ export const CRITERION_PROFILES: CriterionProfile[] = [
       testability: 0.8,
       impact: 0.6,
       "global-goals": 0.4,
+      "proof-status": 0.5,
     },
     ideaCriterionIds: ["availability", "clarity"],
     guidance: {
       availability:
         "Score whether the data, code, or reference file is public and matches the claim. Figures that were not read are not missing data unless the claim depends on the image itself.",
       impact: "Score who can use the dataset or reference, not a product market.",
+      "proof-status": "The dataset or reference validated or reproduced.",
       "global-goals":
         "Optional recognition. Score the enabling value when the dataset or reference helps a documented public goal. This score is a bonus and is not part of the overall.",
     },
@@ -100,11 +104,13 @@ export const CRITERION_PROFILES: CriterionProfile[] = [
       testability: 0.7,
       "global-goals": 0.8,
       availability: 0.5,
+      "proof-status": 0.5,
     },
     ideaCriterionIds: ["impact", "clarity"],
     guidance: {
       feasibility: "Score whether a reader can follow the path the report describes. A missing prototype is not a fail when the work is a map, not a build.",
       impact: "Score the benefit the report itself traces, not an estimated sale price.",
+      "proof-status": "Cited measured results behind the roadmap's claims.",
       "global-goals":
         "Optional recognition. Score a documented public goal the report helps, including by enabling other work. This score is a bonus and is not part of the overall.",
     },
@@ -125,11 +131,13 @@ export const CRITERION_PROFILES: CriterionProfile[] = [
       simulation: 0.5,
       impact: 0.6,
       "world-class": 0.6,
+      "proof-status": 0.5,
     },
     ideaCriterionIds: ["testability", "evidence-labelling"],
     guidance: {
       testability:
-        "Score the measurement, stopping rule, and what would count as a failed check. Untested is not the same as wrong, but a result claim needs the check that was run.",
+        "Score the written measurement, stopping rule, and what would count as a failed check. Untested is not the same as wrong. Whether that check has been run is scored only in proof-status.",
+      "proof-status": "The measurement that was run. This is where a result claim needs its check.",
       impact: "Score what the study changes for a reader, not a funding total.",
     },
   },

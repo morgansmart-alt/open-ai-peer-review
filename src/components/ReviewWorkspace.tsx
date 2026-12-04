@@ -6,7 +6,7 @@ import { Banner, btnPrimary, btnQuiet, fieldClass } from "./ui.tsx"
 import { publishNotices } from "../content/notices.ts"
 import { keySlot } from "../domain/assessors.ts"
 import { collectConversationLinks, saveSubmissionLinks } from "../domain/conversationLinks.ts"
-import { recommendationFor, weightedMean } from "../domain/criteria.ts"
+import { overallFor, recommendationFor } from "../domain/criteria.ts"
 import { CRITERION_PROFILES, readingCriteria, suggestCriterionProfile, type CriterionProfileId } from "../domain/profiles.ts"
 import { buildHumanReport, emptyHumanDrafts, type HumanCriterionDraft } from "../domain/humanReview.ts"
 import { latestAuthorClaim } from "../domain/issues.ts"
@@ -88,7 +88,7 @@ function HumanReviewForm({
   const [ack, setAck] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
-  const weighted = weightedMean(drafts, criteria)
+  const weighted = overallFor(drafts, criteria)
   const shownOverall = stated ?? weighted ?? 0
   const suggested = recommendationFor(weighted ?? shownOverall, criteria)
   const shownRecommendation = recommendation ?? suggested

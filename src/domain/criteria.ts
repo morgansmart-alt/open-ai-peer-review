@@ -1,4 +1,4 @@
-import type { CriteriaSet, Criterion } from "./types.ts"
+import type { CriteriaSet, Criterion, LawBreakFlag, PhysicsCheck, ScoreAggregation } from "./types.ts"
 
 export function round2(n: number): number {
   return Math.round(n * 100) / 100
@@ -106,6 +106,7 @@ export function parseCriteria(input: unknown): { ok: true; criteria: CriteriaSet
 
   const schemaRaw = typeof input.reportSchema === "string" ? input.reportSchema : "0.1"
   if (schemaRaw !== "0.1" && schemaRaw !== "0.2") errors.push("reportSchema must be 0.1 or 0.2.")
+  const aggregation = parseAggregation(input.aggregation, seen, errors)
 
   if (errors.length) return { ok: false, errors }
   return {
@@ -120,7 +121,51 @@ export function parseCriteria(input: unknown): { ok: true; criteria: CriteriaSet
       ideaCriterionIds,
       criteria,
       reportSchema: schemaRaw === "0.2" ? "0.2" : "0.1",
+      ...(aggregation ? { aggregation } : {}),
     },
+  }
+}
+
+function idList(value: unknown, errors: string[], path: string, known: Set<string>): string[] | null {
+  const list = stringList(value, errors, path)
+  if (!list) return null
+  for (const id of list) {
+    if (!known.has(id)) errors.push(`${path} refers to unknown criterion ${id}.`)
+  }
+  return list
+}
+
+function parseAggregation(value: unknown, known: Set<string>, errors: string[]): ScoreAggregation | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push("aggregation must be an object.")
+    return undefined
+  }
+  const qualityCap = Number(value.qualityCap)
+  const proofMaxPoints = Number(value.proofMaxPoints)
+  const proofCriterionId = typeof value.proofCriterionId === "string" ? value.proofCriterionId.trim() : ""
+  const margin = isRecord(value.scaleGate) ? Number(value.scaleGate.margin) : NaN
+  if (!Number.isFinite(qualityCap) || qualityCap <= 0) errors.push("aggregation.qualityCap must be above 0.")
+  if (!Number.isFinite(proofMaxPoints) || proofMaxPoints < 0) errors.push("aggregation.proofMaxPoints must be 0 or more.")
+  if (Number.isFinite(qualityCap) && Number.isFinite(proofMaxPoints) && qualityCap + proofMaxPoints > 100) {
+    errors.push("aggregation qualityCap plus proofMaxPoints must not exceed 100.")
+  }
+  if (!proofCriterionId || !known.has(proofCriterionId)) errors.push("aggregation.proofCriterionId must name a criterion.")
+  if (!Number.isFinite(margin) || margin < 0) errors.push("aggregation.scaleGate.margin must be 0 or more.")
+  const proofGatedBy = idList(value.proofGatedBy, errors, "aggregation.proofGatedBy", known) ?? []
+  const bonusCriterionIds = idList(value.bonusCriterionIds, errors, "aggregation.bonusCriterionIds", known) ?? []
+  const scaleCriterionIds = idList(value.scaleCriterionIds, errors, "aggregation.scaleCriterionIds", known) ?? []
+  const gatedBy = isRecord(value.scaleGate) ? idList(value.scaleGate.gatedBy, errors, "aggregation.scaleGate.gatedBy", known) ?? [] : []
+  if (!proofGatedBy.length || !scaleCriterionIds.length || !gatedBy.length) return undefined
+  return {
+    method: typeof value.method === "string" ? value.method : "capped-quality-plus-proof",
+    qualityCap,
+    proofCriterionId,
+    proofMaxPoints,
+    proofGatedBy,
+    bonusCriterionIds,
+    scaleCriterionIds,
+    scaleGate: { gatedBy, margin },
   }
 }
 
@@ -137,7 +182,78 @@ export function globalGoalsBadge(score: number): string {
 
 export function weightLabel(criterion: { id: string; name: string; weight: number }): string {
   if (isBonusCriterion(criterion.id)) return `${criterion.name} · bonus, not counted in the overall`
+  if (criterion.id === "proof-status") return `${criterion.name} · up to 5 points`
   return `${criterion.name} · weight ${criterion.weight}`
+}
+
+/** An unaccounted clash with a named law. An extension, an accounted clash, or a missing quote does not qualify. */
+export const LAW_BREAK_OVERALL_CAP = 50
+
+export function unaccountedLawBreak(
+  physics: Pick<PhysicsCheck, "classification" | "laws" | "contradictingQuote" | "clashAccount"> | undefined,
+  physicsScore: number | undefined,
+): LawBreakFlag | null {
+  if (!physics || physics.classification !== "CHALLENGES") return null
+  if (physics.clashAccount !== "none") return null
+  const law = physics.laws.map((item) => item.trim()).find(Boolean) ?? ""
+  const quote = physics.contradictingQuote?.trim() ?? ""
+  if (!law || !quote) return null
+  if (typeof physicsScore !== "number" || !Number.isFinite(physicsScore) || physicsScore > 20) return null
+  return { law, quote }
+}
+
+function scoreValue(scores: { criterionId: string; score: number }[], id: string): number | undefined {
+  const found = scores.find((item) => item.criterionId === id)
+  return found && Number.isFinite(found.score) ? found.score : undefined
+}
+
+function gatedScores(
+  scores: { criterionId: string; score: number; uncited?: boolean }[],
+  criteria: CriteriaSet,
+): { criterionId: string; score: number; uncited?: boolean }[] {
+  const aggregation = criteria.aggregation
+  if (!aggregation) return scores
+  const present = new Set(criteria.criteria.map((item) => item.id))
+  const gates = aggregation.scaleGate.gatedBy
+    .filter((id) => present.has(id))
+    .map((id) => scoreValue(scores, id))
+    .filter((value): value is number => typeof value === "number")
+  const cap = gates.length ? Math.min(...gates) + aggregation.scaleGate.margin : Number.POSITIVE_INFINITY
+  return scores.map((score) =>
+    aggregation.scaleCriterionIds.includes(score.criterionId) ? { ...score, score: Math.min(score.score, cap) } : score,
+  )
+}
+
+/** Overall for the criteria version. v0.2.0 stays a weighted mean. v0.2.1 adds at most 5 points for proof. */
+export function overallFor(
+  scores: { criterionId: string; score: number; uncited?: boolean }[],
+  criteria: CriteriaSet,
+  physics?: Pick<PhysicsCheck, "classification" | "laws" | "contradictingQuote" | "clashAccount">,
+): number | null {
+  const aggregation = criteria.aggregation
+  if (!aggregation) return weightedMean(scores, criteria)
+  const skip = new Set([aggregation.proofCriterionId, ...aggregation.bonusCriterionIds])
+  const qualityIds = criteria.criteria.map((item) => item.id).filter((id) => !skip.has(id))
+  const quality = weightedMean(gatedScores(scores, criteria), criteria, qualityIds)
+  if (quality === null) return null
+  const proof = scoreValue(scores, aggregation.proofCriterionId)
+  const proofGates = aggregation.proofGatedBy
+    .filter((id) => criteria.criteria.some((item) => item.id === id))
+    .map((id) => scoreValue(scores, id))
+    .filter((value): value is number => typeof value === "number")
+  const proofEffective = typeof proof === "number" ? Math.min(proof, ...(proofGates.length ? proofGates : [proof])) : 0
+  let overall = Math.min(quality, aggregation.qualityCap) + (aggregation.proofMaxPoints / 100) * proofEffective
+  if (unaccountedLawBreak(physics, scoreValue(scores, "physics"))) overall = Math.min(overall, LAW_BREAK_OVERALL_CAP)
+  return round2(Math.min(criteria.scale.max, overall))
+}
+
+/** Idea score. v0.2.1 uses the gated impact score and never includes global goals. */
+export function ideaFor(
+  scores: { criterionId: string; score: number; uncited?: boolean }[],
+  criteria: CriteriaSet,
+): number | null {
+  if (!criteria.aggregation) return weightedMean(scores, criteria, criteria.ideaCriterionIds)
+  return weightedMean(gatedScores(scores, criteria), criteria, criteria.ideaCriterionIds)
 }
 
 export function weightedMean(

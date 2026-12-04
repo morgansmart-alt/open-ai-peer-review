@@ -104,7 +104,7 @@ describe("air feedback", () => {
       modelId: "grok",
       provider: "xai",
       criteriaId: "air",
-      criteriaVersion: "0.2.0",
+      criteriaVersion: officialCriteria.version,
       customCriteria: false,
       report: parsed.report,
       outputHash: "abc",

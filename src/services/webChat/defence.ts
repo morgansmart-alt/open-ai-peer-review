@@ -86,10 +86,11 @@ export function rebuttalPrompt(options: {
   ].join("\n")
 }
 
-export function rescorePrompt(): string {
+export function rescorePrompt(criteria: Pick<CriteriaSet, "version"> = officialCriteria): string {
   return [
-    "Score the paper again with the same AIR v0.2 rubric.",
+    `Score the paper again with the same AIR v${criteria.version} rubric.`,
     "The first score stays the official blind score. This second score is after author defence.",
+    "A defence cannot lower a score for being unproven outside proof-status.",
     "Use only the paper text in this chat. Do not invent data. Do not ask for an attachment.",
     CAREFUL_DEFENCE_ENDING,
     "Keep the same fields as the first review: summary, scores for every criterion, overallScore, and recommendation.",
@@ -101,6 +102,7 @@ export async function runDefenceLoop(options: {
   critiques: Critique[]
   paperText: string
   includeExcerpt?: boolean
+  criteria?: Pick<CriteriaSet, "version">
   send: (prompt: string, label?: string, expect?: "json" | "text") => Promise<string>
   aborted: () => boolean
   pause?: () => Promise<void>
@@ -122,7 +124,7 @@ export async function runDefenceLoop(options: {
   }
   if (options.aborted()) return { transcript, defendedText: null, stopped: true }
   options.onProgress?.("Asking for the score after author defence.")
-  const prompt = rescorePrompt()
+  const prompt = rescorePrompt(options.criteria ?? officialCriteria)
   transcript.push({ round: rounds, kind: "rescore", text: prompt })
   const defendedText = await options.send(prompt, "score after author defence", "json")
   if (options.aborted()) return { transcript, defendedText: null, stopped: true }

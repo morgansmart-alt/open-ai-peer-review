@@ -2,7 +2,7 @@ import previousMigration from "../../supabase/migrations/20261123120000_fluid_ve
 import nextMigration from "../../supabase/migrations/20261124120000_comment_rounds.sql?raw"
 import profileMigration from "../../supabase/migrations/20261124150000_recheck_profile_and_comment_cap.sql?raw"
 import { describe, expect, it } from "vitest"
-import { recommendationFor, weightLabel, weightedMean } from "./criteria.ts"
+import { ideaFor, overallFor, recommendationFor, weightLabel, weightedMean } from "./criteria.ts"
 import { officialCriteria } from "./officialCriteria.ts"
 import {
   applyCriterionProfile,
@@ -53,8 +53,8 @@ function review(partial: Partial<StoredReview> & { id: string; criterionProfile?
     report: {
       summary: "A summary long enough to stand as a reading of the work on its own terms.",
       scores: scored(criteria.criteria.map((criterion) => criterion.id), value),
-      overallScore: value,
-      ideaScore: value,
+      overallScore: overallFor(scored(criteria.criteria.map((criterion) => criterion.id), value), criteria) ?? value,
+      ideaScore: ideaFor(scored(criteria.criteria.map((criterion) => criterion.id), value), criteria) ?? value,
       recommendation: partial.criterionProfile && partial.criterionProfile !== "device" ? "accept" : "encourage",
       scale: 100,
       strengths: ["Public files."],
@@ -169,8 +169,8 @@ describe("criterion profiles", () => {
     expect(weightedMean(theory.report.scores, criteriaForReview(theory))).toBe(80)
     const db: AirDatabase = { reviews: [old, theory], nodes: [], issues: [], claims: [] }
     const rows = buildRanking(db)
-    expect(rows.find((row) => row.recordId === "1")?.panelMedian).toBe(80)
-    expect(rows.find((row) => row.recordId === "2")?.panelMedian).toBe(80)
+    expect(rows.find((row) => row.recordId === "1")?.panelMedian).toBe(84)
+    expect(rows.find((row) => row.recordId === "2")?.panelMedian).toBe(84)
     const human = review({ id: "human", criterionProfile: "theory", recordId: "2", doi: "10.5281/zenodo.2", assessorId: "human", origin: "human", score: 80, title: "Proof" })
     const withHuman = buildRanking({ reviews: [theory, human], nodes: [], issues: [], claims: [] })
     expect(withHuman[0]?.humanMedian).toBe(withHuman[0]?.panelMedian)
@@ -196,14 +196,14 @@ describe("global goals bonus", () => {
     const goals = stored.report.scores.find((score) => score.criterionId === "global-goals")
     if (!goals) throw new Error("device profile still scores global goals")
     goals.score = 25
-    expect(stored.report.overallScore).toBe(80)
+    expect(stored.report.overallScore).toBe(84)
     expect(criteriaForReview(stored).criteria.some((criterion) => criterion.id === "global-goals")).toBe(true)
     expect(weightedMean(stored.report.scores, criteriaForReview(stored))).toBe(80)
     expect(PROFILE_RANKING_NOTE).toMatch(/left out of that mean/)
     const goalCriterion = officialCriteria.criteria.find((criterion) => criterion.id === "global-goals")
     const impact = officialCriteria.criteria.find((criterion) => criterion.id === "impact")
-    expect(weightLabel(goalCriterion ?? { id: "global-goals", name: "Global goals alignment", weight: 1.1 })).toBe(
-      "Global goals alignment · bonus, not counted in the overall",
+    expect(weightLabel(goalCriterion ?? { id: "global-goals", name: "Global goals", weight: 1 })).toBe(
+      "Global goals · bonus, not counted in the overall",
     )
     expect(weightLabel(impact ?? { id: "impact", name: "Impact", weight: 1.4 })).toContain("weight 1.4")
   })

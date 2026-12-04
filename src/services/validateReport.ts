@@ -1,4 +1,4 @@
-import { categoryLabel, clamp, isBonusCriterion, weightedMean } from "../domain/criteria.ts"
+import { categoryLabel, clamp, ideaFor, isBonusCriterion, overallFor, unaccountedLawBreak } from "../domain/criteria.ts"
 import { describeScoring } from "../domain/scoring.ts"
 import { parseAirFeedback } from "./airFeedback.ts"
 import { parseModelJson } from "./jsonText.ts"
@@ -162,8 +162,11 @@ export function validateReport(input: unknown, criteria: CriteriaSet): { ok: tru
   const blocked = scores.some((score, index) => score === null && !isBonusCriterion(criteria.criteria[index]?.id ?? ""))
   if (errors.length || blocked) return { ok: false, errors }
   const ready = scores.filter((score): score is NonNullable<typeof score> => score !== null)
-  const overall = weightedMean(ready, criteria)
-  const idea = weightedMean(ready, criteria, criteria.ideaCriterionIds)
+  const v2Physics = v2.physics
+  const overall = overallFor(ready, criteria, v2Physics)
+  const idea = ideaFor(ready, criteria)
+  const physicsScore = ready.find((score) => score.criterionId === "physics")?.score
+  const lawBreak = criteria.aggregation ? unaccountedLawBreak(v2Physics, physicsScore) : null
   if (overall === null || idea === null) return { ok: false, errors: ["Could not weight the scores."] }
   const statedRaw = Number(input.overallScore)
   const airFeedback = parseAirFeedback(input.air_feedback ?? input.airFeedback)
@@ -172,6 +175,7 @@ export function validateReport(input: unknown, criteria: CriteriaSet): { ok: tru
     statedOverall: Number.isFinite(statedRaw) ? statedRaw : null,
     recommendation,
     criteria,
+    physics: v2Physics,
   })
   return {
     ok: true,
@@ -191,6 +195,7 @@ export function validateReport(input: unknown, criteria: CriteriaSet): { ok: tru
       suggestedNextSteps: nextSteps,
       ...(airFeedback ? { airFeedback } : {}),
       ...v2,
+      ...(lawBreak ? { lawBreak } : {}),
     },
   }
 }
@@ -206,6 +211,7 @@ function rangeFrom(value: unknown, fallbackUnit: string): ValueRange {
     central: clip(record.central, 80) || "not estimated",
     high: clip(record.high, 80) || "not estimated",
     unit: clip(record.unit, 40) || fallbackUnit,
+    ...(clip(record.basis, 80) ? { basis: clip(record.basis, 80) } : {}),
   }
 }
 
@@ -239,10 +245,13 @@ function readV2(input: Record<string, unknown>, errors: string[], includeValue: 
   const classSource = clip(physicsRaw?.classification, 80)
   const physicsClass = normalisePhysicsClass(classSource)
   if (physicsClass.assumed) fieldNotes.push(`physics.classification "${classSource || "missing"}" was read as ${physicsClass.value}.`)
+  const clashRaw = clip(physicsRaw?.clashAccount, 20)
   const physics: PhysicsCheck = {
     classification: physicsClass.value,
     laws: stringArray(physicsRaw?.laws, 8, 120),
     howAddressed: clip(physicsRaw?.howAddressed, 800),
+    contradictingQuote: clip(physicsRaw?.contradictingQuote, 500),
+    ...(clashRaw === "none" || clashRaw === "accounted" ? { clashAccount: clashRaw } : {}),
   }
   physics.laws = physics.laws.filter((law) => !/^(n\/a|na|none|none used|not applicable)$/i.test(law))
   const simulationRaw = isRecord(input.simulation) ? input.simulation : null

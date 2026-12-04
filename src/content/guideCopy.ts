@@ -7,7 +7,8 @@ const PLAIN: Record<string, string> = {
   "world-class": "What kind of claim is this — physical, mathematical, or philosophical — and how viable is it inside that kind?",
   testability: "Is there a test, measurement, derivation, or observation that could show the claim is right or wrong?",
   simulation: "If the work reports simulations, are the runs, the methods, and the inputs available to check?",
-  physics: "How does the account sit against known laws? A clash is not an automatic fail. The text has to say how it is handled.",
+  physics:
+    "How does the account sit against known laws? Extending understanding is not a law-break. An unaccounted clash with a named law, quoted from the paper, is. A clash is not an automatic fail when the text accounts for it.",
   "estimated-value": "An estimate of money or scale, with the assumptions written down. It is not a fact and not investment advice.",
   "global-goals":
     "Optional recognition. Working towards a documented public goal is a nice-to-have. The score stays on the card and is not counted in the overall.",
@@ -16,6 +17,8 @@ const PLAIN: Record<string, string> = {
   "evidence-labelling": "Are observations, calculations, and speculation labelled as what they are?",
   availability: "Are the data, code, or other files needed to check the work public, or is their absence explained?",
   limitations: "Does the record say how it could fail, and what it does not show?",
+  "proof-status":
+    "Possible is not proven, and unproven is not wrong. Proof status is the last 5%: only this criterion marks a claim down for not yet being measured.",
 }
 
 export interface PlainCriterion {
@@ -37,7 +40,8 @@ export const mission = {
   title: "A public board for ideas that can be checked.",
   lede: "AIR is a place to share an idea that is already public, without a journal, a university, or a fee. It is meant to improve peer review for the person who submitted the work and for the person reviewing it. It does not replace journal peer review.",
   sample: "Example rows are sample data, not judgements of real work.",
-  possible: "A mark of possible means the text suggests the claim. A mark of proven means the publication shows it, with a quotation. Possible is not proven.",
+  possible:
+    "Possible is not proven, and unproven is not wrong. A mark of possible means the text suggests the claim. A mark of proven means the publication shows it, with a quotation. Proof status is the last 5%.",
 }
 
 export const reviewKinds = [

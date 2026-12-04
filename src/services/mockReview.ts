@@ -1,5 +1,5 @@
 import { assessorById } from "../domain/assessors.ts"
-import { clamp, recommendationFor, weightedMean } from "../domain/criteria.ts"
+import { clamp, ideaFor, overallFor, recommendationFor } from "../domain/criteria.ts"
 import { describeScoring } from "../domain/scoring.ts"
 import { globalGoals, goalLevelForText } from "../domain/goals.ts"
 import type {
@@ -76,8 +76,8 @@ export function buildDemoReport(options: {
       citations: [{ quote, location: filenames[0] ? `${filenames[0]} (extracted text)` : "Record description" }],
     }
   })
-  const overall = weightedMean(scores, criteria) ?? 3
-  const idea = weightedMean(scores, criteria, criteria.ideaCriterionIds) ?? overall
+  const overall = overallFor(scores, criteria) ?? 3
+  const idea = ideaFor(scores, criteria) ?? overall
   const weakest = [...scores].sort((a, b) => a.score - b.score)[0]
   const weakestCriterion = criteria.criteria.find((item) => item.id === weakest?.criterionId)
   const majorIssues: MajorIssue[] = scores

@@ -55,6 +55,7 @@ export type PublicationRef =
   | { kind: "arxiv"; id: string; absUrl: string; pdfUrl: string }
   | { kind: "pdf"; pdfUrl: string }
   | { kind: "ore"; url: string }
+  | { kind: "publisher"; url: string }
   | { kind: "unknown" }
 
 /** Collapse a doubled scheme from a laggy paste, such as https://https://zenodo.org/… */
@@ -81,6 +82,11 @@ export function classifyPublication(input: string): PublicationRef {
   if (/^https?:\/\/\S+\.pdf(?:\?\S*)?$/i.test(raw)) return { kind: "pdf", pdfUrl: raw }
   if (/open-research-europe\.ec\.europa\.eu\/articles\/\d+-\d+/i.test(raw) || /(?:^|\/\/)ore\.eu\/(?:legacy\/articles\/|article\/view\/)/i.test(raw)) {
     return { kind: "ore", url: raw }
+  }
+  if (/^https?:\/\/(?:www\.)?(?:iopscience\.iop\.org|nature\.com|mdpi\.com)\//i.test(raw)) {
+    const embedded = raw.match(/10\.\d{4,9}\/[^\s?#]+/i)?.[0]?.replace(/[).,;]+$/, "")
+    if (embedded) return { kind: "doi", doi: embedded, url: `https://doi.org/${embedded}` }
+    return { kind: "publisher", url: raw }
   }
   return { kind: "unknown" }
 }
@@ -167,13 +173,36 @@ export async function resolvePublication(input: string, fetcher: FetchLike): Pro
     if (!doi) throw new Error("That Open Research Europe page did not include a DOI.")
     return openAccessPreview(doi, fetcher)
   }
-  const landed = await fetcher(ref.url, { redirect: "follow" })
-  const finalUrl = landed.url || ref.url
-  const next = classifyPublication(finalUrl)
-  if (next.kind !== "doi" && next.kind !== "unknown" && (landed.ok || landed.status === 302 || landed.status === 301)) {
-    return resolvePublication(finalUrl, fetcher)
+  if (ref.kind === "publisher") {
+    let page: Awaited<ReturnType<FetchLike>>
+    try {
+      page = await fetcher(ref.url, { redirect: "follow" })
+    } catch (caught) {
+      const reason = caught instanceof Error ? caught.message : "Failed to fetch"
+      throw new Error(`That publisher page could not be opened (${reason}). Paste the DOI instead.`)
+    }
+    if (!page.ok) throw new Error(`That publisher page returned ${page.status}.`)
+    const doi = doiFromPublisherPage(await page.text())
+    if (!doi) throw new Error("That publisher page did not include a DOI.")
+    return openAccessPreview(doi, fetcher)
+  }
+  try {
+    const landed = await fetcher(ref.url, { redirect: "follow" })
+    const finalUrl = landed.url || ref.url
+    const next = classifyPublication(finalUrl)
+    if (next.kind !== "doi" && next.kind !== "unknown" && next.kind !== "publisher" && (landed.ok || landed.status === 302 || landed.status === 301)) {
+      return resolvePublication(finalUrl, fetcher)
+    }
+  } catch {
+    // doi.org redirects to the publisher. A blocked redirect must not hide the Crossref record.
   }
   return openAccessPreview(ref.doi, fetcher)
+}
+
+export function doiFromPublisherPage(html: string): string {
+  const cited = html.match(/citation_doi"\s+content="(10\.\d{4,9}\/[^"]+)"/i)?.[1]
+  if (cited) return cited.replace(/[).,;]+$/, "")
+  return html.match(/10\.\d{4,9}\/[A-Za-z0-9.()\-/]+/)?.[0]?.replace(/[).,;]+$/, "") ?? ""
 }
 
 function officialJournalUrl(url: string): boolean {

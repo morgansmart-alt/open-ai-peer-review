@@ -26,7 +26,7 @@ export const CAREFUL_DEFENCE_ENDING =
 
 export function reviewSystemPrompt(criteria: CriteriaSet): string {
   return [
-    "You are an AIR reviewer. Use only the paper text you were given. Do not invent data. Do not ask for an attachment.",
+    "You are an AIR reviewer. Quote and cite only the paper text you were given. Do not invent data, results or citations. For estimated-value only, you may size a market in orders of magnitude from general knowledge, and you must label each such figure as a reviewer estimate that is not from the paper. Do not ask for an attachment.",
     CAREFUL_REVIEW_ENDING,
     "Judge the work on its logic and evidence. Do not score author credentials, affiliations, reputation, or identity. If those appear, ignore them.",
     "Be specific and kind. Every criticism needs a way to resolve it.",
@@ -34,7 +34,7 @@ export function reviewSystemPrompt(criteria: CriteriaSet): string {
     `Score every criterion with an integer from ${criteria.scale.min} to ${criteria.scale.max}.`,
     "Include air_feedback about AIR itself. Give at least one concrete, honest item: an unclear or misfitting criterion, a profile that does not fit, missing context or files, a prompt problem, a rubric suggestion, or a correction to your own scoring. If a field does not apply, write \"none\" and the reason, for example \"none: the data profile matched this record\". Never use an empty string. This note must not change any score.",
     criteria.scale.max >= 100
-      ? "The board is out of 100. AIR weights the criterion scores itself and leaves global-goals out of that weighted total. Working towards a documented public goal is a nice-to-have, not a requirement, and it must not change overallScore or the score band. Score global-goals anyway, including when the work enables other work. If you include overallScore, keep it within 10 points of the weighted total of the other criteria. recommendation must match the band for that total: accept or encourage from 80 (accept means sound as it stands; encourage means the idea is ready to build on), revise from 60, major-revision from 40, otherwise not-ready."
+      ? "The board is out of 100. AIR computes the overall itself: the weighted mean of the criteria, capped at 95, plus up to 5 points for proof-status. Global goals is a bonus and changes nothing. Being unproven costs points only in proof-status. Working towards a documented public goal is a nice-to-have, not a requirement, and it must not change overallScore, ideaScore, or the score band. Score global-goals anyway, including when the work enables other work. If you state overallScore, keep it within 10 points of that figure. recommendation must match the band: accept or encourage from 80 (accept means sound as it stands; encourage means the idea is ready to build on), revise from 60, major-revision from 40, otherwise not-ready."
       : "",
     criteria.criteria.some((criterion) => criterion.id === "estimated-value")
       ? ""
@@ -42,9 +42,11 @@ export function reviewSystemPrompt(criteria: CriteriaSet): string {
     "Image pixels are not read. When the text says Figures not read, say so on availability. Do not treat an unseen figure as missing data unless the claim needs the image itself.",
     criteria.reportSchema === "0.2"
       ? [
-          "On every score set confidence to low, medium, or high. Untested is not the same as wrong. A CHALLENGES physics class is not an automatic fail.",
-          "A simulation or verification run means a named script, an audit table, or a numerical cross-check. Say which of those the record contains. A sentence that only claims \"we simulated\" is not a completed run.",
-          "Mark a global goal direct only when the record gives a bounded quantitative contribution, with a number and a unit or a range. A TRL 1–3 concept without that estimate is at most partial.",
+          "On every score set confidence to low, medium, or high. Untested is not the same as wrong. Possible is not proven, and unproven is not wrong. A CHALLENGES physics class is not an automatic fail.",
+          "Scale criteria (impact, estimated-value, global-goals, world-class originality) assume the claims hold. Do not lower them because a result is unmeasured. Whether the claims can hold is scored in feasibility, testability and physics; whether they have been shown to hold is scored only in proof-status.",
+          "EXTENDS means the work widens current understanding while staying inside the known laws: a new mechanism, an untested regime, or a boundary the laws already allow. EXTENDS never triggers a law-break ceiling. CHALLENGES means the paper contradicts a specific established law. Name that law in physics.laws and put the contradicting passage in physics.contradictingQuote. If the paper gives a mechanism, a stated boundary condition, or a reconciling argument, set physics.clashAccount to accounted. Set physics.clashAccount to none only when the paper gives no such account. An unaccounted break (CHALLENGES, a named law, a quote, clashAccount none, and a physics score of 20 or below) caps the overall at 50 and the verdict at major-revision. A clash the paper accounts for does not.",
+          "A simulation or verification run means a named script, an audit table, or a numerical cross-check. Say which of those the record contains, and set simulation.reported to that count. A sentence that only claims \"we simulated\" is not a completed run.",
+          "Mark a global goal direct when the claim's own main function is what the goal calls for and the text, or a calculation from the text's own figures, bounds the contribution if the claim held.",
           "Under consistency, look for numbers carried over from an earlier version, an erratum, or a supplement after the text changed. Flag a stale figure.",
           "Quote only text marked as the paper or as VERBATIM EXCERPTS. A block labelled AI SECTION SUMMARIES is not the paper. Do not present a summary sentence as a quotation.",
         ].join("\n")
@@ -88,9 +90,12 @@ export function sourceRecordBlock(record: ZenodoRecord): string {
 
 function compactAnchors(bands: { min: number; max: number; label: string }[] | undefined): string {
   if (!bands || bands.length === 0) return ""
-  const picks = [bands[0], bands[Math.floor(bands.length / 2)], bands[bands.length - 1]].filter((band): band is { min: number; max: number; label: string } => Boolean(band))
-  const unique = picks.filter((band, index) => picks.findIndex((item) => item.min === band.min) === index)
-  return `Anchors: ${unique.map((band) => `${band.min}–${band.max} ${band.label}`).join("; ")}.`
+  return `Anchors: ${bands.map((band) => `${band.min}–${band.max} ${band.label}`).join("; ")}.`
+}
+
+function leadSentence(description: string): string {
+  const sentence = description.split(/(?<=\.)\s/)[0]?.trim() ?? ""
+  return sentence || description.trim()
 }
 
 export function reviewUserPrompt(
@@ -112,14 +117,20 @@ export function reviewUserPrompt(
     ...(criteria.reportSchema === "0.2"
       ? {
           ontologyClass: "physical-testable | physical-not-yet-testable | logical-mathematical | metaphysical-philosophical",
-          physics: { classification: "CONSISTENT | EXTENDS | CHALLENGES", laws: ["named law"], howAddressed: "string" },
+          physics: {
+            classification: "CONSISTENT | EXTENDS | CHALLENGES",
+            laws: ["the specific established law, when one is challenged"],
+            contradictingQuote: "verbatim passage that contradicts that law, or empty",
+            clashAccount: "accounted | none",
+            howAddressed: "the mechanism, boundary, or reconciling argument, or a statement that the paper gives none",
+          },
           simulation: { reported: "integer or null", passed: "integer or null", methods: "string", inputsAvailable: false },
           ...(criteria.criteria.some((criterion) => criterion.id === "estimated-value")
             ? {
                 valueEstimate: {
                   assumptions: ["string"],
                   marketDisruption: "string",
-                  addressableMarket: { low: "string", central: "string", high: "string", unit: "string" },
+                  addressableMarket: { low: "string", central: "string", high: "string", unit: "string", basis: "reviewer estimate from general knowledge | from the paper" },
                   units: { low: "string", central: "string", high: "string", unit: "string" },
                   valuePerUnit: { low: "string", central: "string", high: "string", unit: "string" },
                   overallBenefit: { low: "string", central: "string", high: "string", unit: "string" },
@@ -150,14 +161,15 @@ export function reviewUserPrompt(
   const guide = criteria.criteria
     .map((criterion) => {
       const bands = options?.compact ? compactAnchors(criterion.bands) : (criterion.bands?.map((band) => `${band.min}-${band.max}: ${band.label}`).join(" ") ?? "")
-      const weightNote = criterion.id === "global-goals" ? ", bonus, not in the overall" : ""
-      return `${criterion.id} (weight ${criterion.weight}${weightNote}): ${criterion.name}. ${options?.compact ? "" : `${criterion.description} `}Guidance: ${criterion.guidance} ${bands}`.trim()
+      const weightNote = criterion.id === "global-goals" ? ", bonus, not in the overall" : criterion.id === "proof-status" ? ", at most 5 points" : ""
+      const description = options?.compact ? leadSentence(criterion.description) : criterion.description
+      return `${criterion.id} (weight ${criterion.weight}${weightNote}): ${criterion.name}. ${description} Guidance: ${criterion.guidance} ${bands}`.trim()
     })
     .join("\n")
   const goalsGuide =
     criteria.reportSchema === "0.2"
       ? options?.compact
-        ? "global-goals is optional recognition. Score it, and leave it out of overallScore. Use the anchors: a 90 is rare. Do not treat a missing market figure, prototype, or estimated value as a fail on a reference, dataset, or standards paper. limitations scores whether the text says how the work can fail."
+        ? "global-goals is optional recognition. Score it, and leave it out of overallScore and ideaScore. Use the whole scale: score the anchor the paper meets, and do not hold a score back because the work is unproven. Do not treat a missing market figure, prototype, or estimated value as a fail on a reference, dataset, or standards paper. limitations scores whether the text says how the work can fail."
         : ["Documented goals you may score against. Do not add goals that are not in this list.", ...globalGoals.goals.map((goal) => `- ${goal.id}: ${goal.statement} (${goal.sourceUrl})`)].join("\n")
       : ""
   return [

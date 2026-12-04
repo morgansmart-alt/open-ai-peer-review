@@ -152,7 +152,7 @@ describe("defend my paper", () => {
       paper: { title: "A public note", doi: "10.5281/zenodo.18916931", url: "https://zenodo.org/records/18916931" },
       site: "Grok on X",
       model: "Grok on x.com (web chat, uncalibrated)",
-      criteriaVersion: "0.2.0",
+      criteriaVersion: officialCriteria.version,
       scores: scoresOnly,
       summary: "The record states a narrow claim and shows the weighing steps that support it, with the season limit written in the text.",
       overallScore: 70,

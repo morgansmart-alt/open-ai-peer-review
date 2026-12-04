@@ -6,6 +6,7 @@ If you do not use a terminal, follow [INSTALL.md](../INSTALL.md). The file to do
 
 ## Changelog
 
+- 0.2.38: AIR criteria 0.2.1. Proof is the last 5 points. An unaccounted break of a named law caps the score. IOP, Nature, and MDPI links can be looked up. The full-text gate is 100% of the extracted text.
 - 0.2.37: An Open Research Europe paper is split once from the XML text, and the counter follows those parts. A finished score is read even if Thinking is still on the page, and a stuck wait says to run the review again. RECEIVED n counts for that part. A scrolled code block is read in full.
 - 0.2.36: Each paper part asks for its own ACK AIR PART token, so a second OK is not mistaken for the first. The full-text counter follows the part plan that was sent. A failed insert is retried and the unsent draft is cleared. Changing the link clears the previous title, review, and step log.
 - 0.2.35: A new OK on X ends a paper part even when an earlier OK is still on the page, and a missed OK times out and retries once. Open Research Europe text includes the back matter. A published row's send button says Already on board. Pasting a link replaces the field. A score in the revise band still shows the model's own verdict.

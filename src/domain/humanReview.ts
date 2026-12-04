@@ -1,4 +1,4 @@
-import { weightedMean } from "./criteria.ts"
+import { ideaFor } from "./criteria.ts"
 import { describeScoring } from "./scoring.ts"
 import type { CriteriaSet, EvidenceLabel, MajorIssue, ReviewReport } from "./types.ts"
 import { quoteInPublication } from "./versions.ts"
@@ -65,7 +65,7 @@ export function buildHumanReport(input: {
     }
   })
   const ready = scores.filter((score): score is NonNullable<typeof score> => score !== null)
-  const idea = ready.length === input.criteria.criteria.length ? weightedMean(ready, input.criteria, input.criteria.ideaCriterionIds) : null
+  const idea = ready.length === input.criteria.criteria.length ? ideaFor(ready, input.criteria) : null
   if (idea === null) errors.push("Score every criterion so the idea score can be weighted.")
   const issues = input.majorIssues.flatMap((issue) => {
     const claim = issue.claim.trim()

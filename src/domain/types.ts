@@ -51,6 +51,8 @@ export interface CriteriaSet {
   criteria: Criterion[]
   /** Absent on AIR v0.1 files, which remain valid. */
   reportSchema: ReportSchema
+  /** Absent on AIR v0.2.0. v0.2.1 scores proof as the last 5 points. */
+  aggregation?: ScoreAggregation
 }
 
 export interface Citation {
@@ -67,6 +69,8 @@ export type OntologyClass =
   | "logical-mathematical"
   | "metaphysical-philosophical"
 export type PhysicsClass = "CONSISTENT" | "EXTENDS" | "CHALLENGES"
+/** none means the paper gives no mechanism, boundary condition, or reconciling argument. */
+export type ClashAccount = "accounted" | "none"
 export type GoalLevel = "none" | "indirect" | "partial" | "direct"
 
 export type EvidenceLabel = "possible" | "proven"
@@ -88,12 +92,34 @@ export interface ValueRange {
   central: string
   high: string
   unit: string
+  /** reviewer estimate from general knowledge, or from the paper. */
+  basis?: string
 }
 
 export interface PhysicsCheck {
   classification: PhysicsClass
   laws: string[]
   howAddressed: string
+  /** Verbatim passage that contradicts the named law. Empty when there is no clash. */
+  contradictingQuote?: string
+  /** none only when the paper gives no account of the clash. */
+  clashAccount?: ClashAccount
+}
+
+export interface LawBreakFlag {
+  law: string
+  quote: string
+}
+
+export interface ScoreAggregation {
+  method: string
+  qualityCap: number
+  proofCriterionId: string
+  proofMaxPoints: number
+  proofGatedBy: string[]
+  bonusCriterionIds: string[]
+  scaleCriterionIds: string[]
+  scaleGate: { gatedBy: string[]; margin: number }
 }
 
 export interface SimulationEvidence {
@@ -174,6 +200,8 @@ export interface ReviewReport {
   simulation?: SimulationEvidence
   valueEstimate?: ValueEstimate
   goals?: GoalAlignment[]
+  /** Set when an unaccounted clash with a named law caps the score. */
+  lawBreak?: LawBreakFlag
   /** Wording AIR normalised instead of rejecting. Not part of the score. */
   fieldNotes?: string[]
   /**

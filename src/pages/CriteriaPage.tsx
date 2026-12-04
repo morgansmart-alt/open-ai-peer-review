@@ -14,7 +14,7 @@ export function CriteriaPage() {
     <div className="mx-auto max-w-3xl px-4 py-8">
       <h1 className="font-serif text-4xl">{officialCriteria.name}</h1>
       <p className="mt-2 text-ink-soft">
-        Version {officialCriteria.version} is the default for a new reading. AIR v0.1 remains in the repo at criteria/air-v0.1.json, and readings made with it stay valid and labelled. A session can load a different file. Custom criteria are stored with the reading and left off the ranked board.{" "}
+        Version {officialCriteria.version} is the default for a new reading. Possible is not proven, and unproven is not wrong: proof status is the last 5%. AIR v0.2.0 and AIR v0.1 remain in the repo, and readings made with them stay valid, on their original scores. A session can load a different file. Custom criteria are stored with the reading and left off the ranked board.{" "}
         <Link className="underline" to="/guide">
           The same criteria, in plain words
         </Link>

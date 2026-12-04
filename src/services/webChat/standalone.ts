@@ -249,6 +249,7 @@ export function resultCard(review: StoredReview): {
   feedback: { label: string; text: string }[]
   model: string
   notice: string
+  lawBreakNote: string
 } {
   const check = scoringMismatch(review)
   const criteria = criteriaForReview(review)
@@ -277,6 +278,7 @@ export function resultCard(review: StoredReview): {
     scores: review.report.scores.map((score) => ({ criterionId: score.criterionId, score: score.score, ...(score.uncited ? { uncited: true } : {}) })),
     feedback: feedback ? labels.map((item) => ({ label: item.label, text: feedback[item.key]?.trim() || "none" })) : [],
     notice: review.sourceNote ?? "",
+    lawBreakNote: review.report.lawBreak ? `Unaccounted law-break: ${review.report.lawBreak.law}. “${review.report.lawBreak.quote}”` : "",
   }
 }
 
