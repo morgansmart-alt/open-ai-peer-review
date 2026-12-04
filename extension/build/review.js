@@ -44752,11 +44752,9 @@ ${text2.slice(end + 1)}`;
   }
 
   // src/services/webChat/paperBody.ts
-  var MIN_BODY_CHARS = 5e3;
-  var MIN_PROSE_RATIO = 0.35;
-  var MIN_PAGES_WITH_TEXT = 0.4;
   var SERVER_SHORT_RATIO = 0.7;
   var THIN_BODY_MESSAGE = "Extracted text is too thin to be the paper body. AIR will not send it to the chat.";
+  var INCOMPLETE_TEXT_MESSAGE = "Extracted text does not cover the paper. AIR will not send it to the chat.";
   var ABSTRACT_ONLY_LABEL = "Abstract only";
   function proseLine(line) {
     const trimmed = line.trim();
@@ -44764,39 +44762,53 @@ ${text2.slice(end + 1)}`;
     const words = trimmed.split(/\s+/).filter((word) => /[A-Za-z]{2,}/.test(word));
     return words.length >= 8;
   }
-  function assessPaperBody(text2, pages, kind = "body") {
+  function bodyStats(text2, pages) {
     const chars = text2.replace(/\s+/g, "").length;
     const lines = text2.split(/\n/).map((line) => line.trim()).filter(Boolean);
     const prose = lines.filter((line) => proseLine(line)).length;
-    const proseRatio = lines.length === 0 ? 0 : prose / lines.length;
-    const pagesWithTextRatio = pages && pages.total > 0 ? pages.withText / pages.total : null;
-    const short = chars < MIN_BODY_CHARS;
-    const labels = lines.length >= 4 && proseRatio < MIN_PROSE_RATIO;
-    const sparsePages = pagesWithTextRatio !== null && (pages?.total ?? 0) >= 2 && pagesWithTextRatio < MIN_PAGES_WITH_TEXT;
-    if (kind === "abstract") {
-      return {
-        chars,
-        proseRatio,
-        pagesWithTextRatio,
-        refuse: false,
-        abstractOnly: true,
-        message: abstractOnlyLine(chars)
-      };
-    }
-    const refuse = short || labels || sparsePages;
-    const detail = [
-      `${chars.toLocaleString("en-US")} characters`,
-      `${Math.round(proseRatio * 100)}% prose lines`,
-      pagesWithTextRatio === null ? "" : `text on ${pages?.withText ?? 0} of ${pages?.total ?? 0} pages`
-    ].filter(Boolean).join(", ");
     return {
       chars,
-      proseRatio,
-      pagesWithTextRatio,
-      refuse,
-      abstractOnly: false,
-      message: refuse ? `${THIN_BODY_MESSAGE} (${detail}). A figure or scanned PDF needs a text file of the paper.` : ""
+      proseRatio: lines.length === 0 ? 0 : prose / lines.length,
+      pagesWithTextRatio: pages && pages.total > 0 ? pages.withText / pages.total : null
     };
+  }
+  function assessCoverage(input) {
+    const stats = bodyStats(input.text, input.sourcePages != null && input.pagesWithText != null ? { total: input.sourcePages, withText: input.pagesWithText } : void 0);
+    const reasons = [];
+    if (input.abstractLanding) reasons.push("the text is an abstract, not the paper");
+    if (input.sourcePages != null && input.pagesRead != null && input.pagesRead < input.sourcePages) {
+      reasons.push(`read ${input.pagesRead} of ${input.sourcePages} pages`);
+    }
+    if (input.sourcePages != null && input.sourcePages > 1 && input.lastPageReached === false) {
+      reasons.push("the last page was not in the extract");
+    }
+    if (input.sourcePages != null && input.sourcePages >= 8 && stats.chars < 2500 && (input.pagesWithText ?? 1) <= 2) {
+      reasons.push(`a ${stats.chars.toLocaleString("en-US")}-character extract does not cover ${input.sourcePages} pages`);
+    }
+    if (input.paperTextChars != null && input.paperTextChars >= 8e3 && input.text.length < input.paperTextChars * 0.5) {
+      reasons.push(`extracted ${input.text.length.toLocaleString("en-US")} characters against ${input.paperTextChars.toLocaleString("en-US")} on the paper-text copy`);
+    }
+    const refuse = reasons.length > 0;
+    return {
+      ...stats,
+      refuse,
+      abstractOnly: Boolean(input.abstractLanding),
+      message: refuse ? `${INCOMPLETE_TEXT_MESSAGE} (${reasons.join("; ")}).` : ""
+    };
+  }
+  function assessPaperBody(text2, pages, kind = "body") {
+    const stats = bodyStats(text2, pages);
+    if (kind === "abstract") {
+      return { ...stats, refuse: true, abstractOnly: true, message: `${INCOMPLETE_TEXT_MESSAGE} (the text is an abstract, not the paper).` };
+    }
+    if (!pages) return { ...stats, refuse: false, abstractOnly: false, message: "" };
+    return assessCoverage({
+      text: text2,
+      sourcePages: pages.total,
+      pagesRead: pages.total,
+      pagesWithText: pages.withText,
+      lastPageReached: pages.total > 0 && pages.withText >= pages.total
+    });
   }
   function abstractOnlyLine(chars) {
     return `${ABSTRACT_ONLY_LABEL} (${chars.toLocaleString("en-US")} chars)`;
@@ -45015,15 +45027,19 @@ ${TRUNCATION_MARK}`, truncated: true };
   // src/services/webChat/pdfExtract.ts
   async function extractPdfText(bytes, cap, pageCap = PDF_PAGE_CAP) {
     const extracted = await extractText(bytes, { mergePages: false });
-    const pages = (Array.isArray(extracted.text) ? extracted.text : [extracted.text]).map((page) => page.trim()).filter(Boolean);
-    const kept = pages.slice(0, Math.max(1, pageCap));
-    const capped = capExtractedText(kept.join("\n\n"), cap);
-    if (pages.length > PDF_PAGE_CAP && !capped.truncated) {
-      return { text: `${capped.text}
+    const pages = (Array.isArray(extracted.text) ? extracted.text : [extracted.text]).map((page) => page.trim());
+    const sourcePages = extracted.totalPages || pages.length;
+    const limit = Math.max(1, pageCap);
+    const read = pages.slice(0, limit);
+    const pagesRead = Math.min(sourcePages, read.length);
+    const pagesWithText = read.filter(Boolean).length;
+    const lastPageReached = sourcePages > 0 && pagesRead >= sourcePages && Boolean(read[sourcePages - 1] ?? read.at(-1));
+    const capped = capExtractedText(read.filter(Boolean).join("\n\n"), cap);
+    const truncated = capped.truncated || sourcePages > limit;
+    const text2 = truncated && !capped.text.includes(TRUNCATION_MARK) ? `${capped.text}
 
-${TRUNCATION_MARK}`, truncated: true };
-    }
-    return capped;
+${TRUNCATION_MARK}` : capped.text;
+    return { text: text2, truncated, sourcePages, pagesRead, pagesWithText, lastPageReached };
   }
 
   // src/services/webChat/packet.ts
@@ -45547,6 +45563,7 @@ ${TRUNCATION_MARK}`, truncated: true };
   }
 
   // src/services/webChat/publication.ts
+  var FETCHED_TEXT_MISMATCH = "Fetched text did not match the paper title; full text not used.";
   var TITLE_STOP = /* @__PURE__ */ new Set(["with", "from", "that", "this", "into", "over", "under", "between", "about", "after", "before", "their", "using", "through"]);
   function foldMatch(value) {
     return value.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
@@ -46480,13 +46497,18 @@ ${JSON.stringify(report)}`),
         return { status: response.status, body: await response.text() };
       }) : null;
       const pageLine = page ? fullTextPanelLine(page.body) : "";
-      const assessed = assessPaperBody(paper.text);
-      const localLine = paper.filename === "abstract.txt" ? `Abstract only (${paper.text.length.toLocaleString("en-US")} chars)` : assessed.refuse && (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") ? assessed.message : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`;
       const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0;
+      const assessed = assessCoverage({
+        text: paper.text,
+        ...paper.coverage,
+        paperTextChars: serverChars || void 0,
+        abstractLanding: paper.filename === "abstract.txt" || paper.coverage?.abstractLanding
+      });
+      const localLine = assessed.refuse ? assessed.message : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`;
       const warning = page ? serverShorterWarning(serverChars, paper.text.length) : "";
-      textStatus = [pageLine || localLine, warning].filter(Boolean).join(" ");
-      status = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : "Check the title, authors, and full-text line, then click Review my paper.";
-      error = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : "";
+      textStatus = assessed.refuse ? assessed.message : [pageLine || localLine, warning].filter(Boolean).join(" ");
+      status = assessed.refuse ? assessed.message : "Check the title, authors, and full-text line, then click Review my paper.";
+      error = assessed.refuse ? assessed.message : "";
     } catch (caught) {
       publication = null;
       error = caught instanceof Error ? caught.message : "That link could not be read.";
@@ -46513,6 +46535,7 @@ ${JSON.stringify(report)}`),
   }
   async function paperFromPublication(preview) {
     if (preview.source) {
+      let coverage;
       const gathered = await documentsForPaper(
         preview.source,
         async (url) => {
@@ -46520,12 +46543,16 @@ ${JSON.stringify(report)}`),
           if (!response.ok) return { ok: false, bytes: new Uint8Array() };
           return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()) };
         },
-        (bytes) => extractPdfText(bytes, void 0, WEB_CHAT_PDF_PAGES)
+        async (bytes) => {
+          const extracted = await extractPdfText(bytes, void 0, WEB_CHAT_PDF_PAGES);
+          coverage = coverageFromExtract(extracted);
+          return extracted;
+        }
       );
       const text2 = gathered.documents.map((document2) => document2.text.trim()).filter(Boolean).join("\n\n");
-      if (text2.replace(/\s+/g, "").length >= 5e3) {
+      if (text2.trim()) {
         const pdf = gathered.documents.find((document2) => /\.pdf$/i.test(document2.filename));
-        return { filename: pdf?.filename || gathered.documents[0]?.filename || "paper.pdf", text: text2, ...gathered.unavailable ? { note: gathered.unavailable } : {} };
+        return { filename: pdf?.filename || gathered.documents[0]?.filename || "paper.pdf", text: text2, ...coverage ? { coverage } : {}, ...gathered.unavailable ? { note: gathered.unavailable } : {} };
       }
       throw new Error(gathered.unavailable || FULL_TEXT_MISSING);
     }
@@ -46533,7 +46560,7 @@ ${JSON.stringify(report)}`),
       const response = await fetch(preview.xmlUrl);
       if (response.ok) {
         const accepted = acceptedText(textFromArticleXml(await response.text()), preview);
-        if (accepted && accepted.text.replace(/\s+/g, "").length >= 5e3) return accepted;
+        if (accepted?.text.trim()) return accepted;
       }
     }
     const urls = preview.pdfUrls?.length ? preview.pdfUrls : preview.pdfUrl ? [preview.pdfUrl] : [];
@@ -46553,11 +46580,16 @@ ${JSON.stringify(report)}`),
         }
         const extracted = await readPdfBytes(preview.filename || "paper.pdf", bytes);
         const accepted = acceptedText(extracted.text, preview);
-        if (!accepted || accepted.text.replace(/\s+/g, "").length < 5e3) {
-          last = "The PDF text is too short to be the full paper. AIR will not review an abstract alone.";
+        if (!accepted?.text.trim()) {
+          last = FETCHED_TEXT_MISMATCH;
           continue;
         }
-        return { ...accepted, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || void 0 };
+        const judged = assessCoverage({ text: accepted.text, ...extracted.coverage });
+        if (judged.refuse) {
+          last = judged.message;
+          continue;
+        }
+        return { ...accepted, coverage: extracted.coverage, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || void 0 };
       } catch (caught) {
         const message = caught instanceof Error ? caught.message : "The download failed.";
         last = /failed to fetch/i.test(message) ? `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}` : message;
@@ -46565,9 +46597,23 @@ ${JSON.stringify(report)}`),
     }
     throw new Error(last);
   }
+  function coverageFromExtract(extracted) {
+    return {
+      text: "",
+      sourcePages: extracted.sourcePages,
+      pagesRead: extracted.pagesRead,
+      pagesWithText: extracted.pagesWithText,
+      lastPageReached: extracted.lastPageReached
+    };
+  }
   async function readPdfBytes(filename, bytes) {
     const extracted = await extractPdfText(new Uint8Array(bytes), void 0, WEB_CHAT_PDF_PAGES);
-    return { filename, text: extracted.text, note: extracted.truncated ? "The PDF was longer than the copy AIR keeps." : void 0 };
+    return {
+      filename,
+      text: extracted.text,
+      coverage: coverageFromExtract(extracted),
+      note: extracted.truncated ? "The PDF was longer than the copy AIR keeps." : void 0
+    };
   }
   async function run() {
     if (busy) return;
@@ -46585,11 +46631,9 @@ ${JSON.stringify(report)}`),
       if (!paper.text.trim()) {
         throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.");
       }
-      if (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") {
-        const assessed = assessPaperBody(paper.text);
-        if (assessed.refuse) throw new Error(assessed.message);
-      }
-      if (textStatus.startsWith(THIN_BODY_MESSAGE)) throw new Error(textStatus);
+      const assessed = assessCoverage({ text: paper.text, ...paper.coverage, abstractLanding: paper.filename === "abstract.txt" });
+      if (assessed.refuse) throw new Error(assessed.message);
+      if (textStatus.startsWith(THIN_BODY_MESSAGE) || textStatus.startsWith(INCOMPLETE_TEXT_MESSAGE)) throw new Error(textStatus);
       pendingPaper = paper;
       requestId = uid("web");
       const packet = packetForLocalPaper({

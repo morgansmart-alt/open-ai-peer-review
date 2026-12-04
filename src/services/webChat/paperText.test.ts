@@ -284,8 +284,8 @@ describe("json repair and the text page check", () => {
     expect(chosen?.url).toContain("functions/v1/paper-text?id=437445")
     expect(chosen?.body).toContain("economy irradiation on facades")
     expect(pdfBodyChars(servicePage)).toBe("economy irradiation on facades".length)
-    expect(fullTextPanelLine(servicePage)).toContain("too thin to be the paper body")
-    expect(fullTextPanelLine(servicePage)).not.toContain("Full text included")
+    expect(fullTextPanelLine(servicePage)).toContain("Full text included")
+    expect(fullTextPanelLine(servicePage)).not.toContain("too thin")
     expect(fullTextPanelLine(stale)).toContain("Abstract only")
     expect(fullTextPanelLine(stale)).not.toContain("Full text included")
     const ore = `${"Cell motility influences microfluidics capturing in scRNA-seq and the method is described. ".repeat(4)} Open Research Europe https://open-research-europe.ec.europa.eu/articles/5-154/v1 DOI 10.12688/openreseurope.19781.1`

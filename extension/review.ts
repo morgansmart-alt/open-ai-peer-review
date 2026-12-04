@@ -10,9 +10,9 @@ import { EXTENSION_SOURCE, PAGE_SOURCE, PROTOCOL_VERSION } from "../src/services
 import { globalGoalsSendNote, patchReviewProgress, recordStep, renderReviewApp, type ReviewModel, type StepLogEntry } from "../src/services/webChat/reviewView.ts"
 import { defendedFromReply } from "../src/services/webChat/defence.ts"
 import { defenceRoundCounts, runSummary } from "../src/services/webChat/runSummary.ts"
-import { FULL_TEXT_MISSING, normalizePublicationLink, resolvePublication, shouldUseFetchedText, textFromArticleXml, type PublicationPreview } from "../src/services/webChat/publication.ts"
+import { FETCHED_TEXT_MISMATCH, FULL_TEXT_MISSING, normalizePublicationLink, resolvePublication, shouldUseFetchedText, textFromArticleXml, type PublicationPreview } from "../src/services/webChat/publication.ts"
 import { analysisToStore, reviewAnalysis } from "../src/services/jsonText.ts"
-import { assessPaperBody, linkDraft, panelResult, serverShorterWarning, THIN_BODY_MESSAGE } from "../src/services/webChat/paperBody.ts"
+import { assessCoverage, INCOMPLETE_TEXT_MESSAGE, linkDraft, panelResult, serverShorterWarning, THIN_BODY_MESSAGE, type PaperCoverage } from "../src/services/webChat/paperBody.ts"
 import { choosePaperTextPage, fullTextPanelLine, pdfBodyChars, paperTextRecordId } from "../src/services/webChat/paperText.ts"
 import { alreadyOnBoardMessage, publishedStatus, submissionFromReview } from "../src/services/webChat/submission.ts"
 import { postWebChatSubmission } from "../src/services/webChat/submit.ts"
@@ -264,19 +264,20 @@ async function lookup(): Promise<void> {
         })
       : null
     const pageLine = page ? fullTextPanelLine(page.body) : ""
-    const assessed = assessPaperBody(paper.text)
-    const localLine = paper.filename === "abstract.txt"
-      ? `Abstract only (${paper.text.length.toLocaleString("en-US")} chars)`
-      : assessed.refuse && (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt")
-        ? assessed.message
-        : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`
     const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0
+    const assessed = assessCoverage({
+      text: paper.text,
+      ...paper.coverage,
+      paperTextChars: serverChars || undefined,
+      abstractLanding: paper.filename === "abstract.txt" || paper.coverage?.abstractLanding,
+    })
+    const localLine = assessed.refuse
+      ? assessed.message
+      : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`
     const warning = page ? serverShorterWarning(serverChars, paper.text.length) : ""
-    textStatus = [pageLine || localLine, warning].filter(Boolean).join(" ")
-    status = textStatus.startsWith(THIN_BODY_MESSAGE)
-      ? textStatus
-      : "Check the title, authors, and full-text line, then click Review my paper."
-    error = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : ""
+    textStatus = assessed.refuse ? assessed.message : [pageLine || localLine, warning].filter(Boolean).join(" ")
+    status = assessed.refuse ? assessed.message : "Check the title, authors, and full-text line, then click Review my paper."
+    error = assessed.refuse ? assessed.message : ""
   } catch (caught) {
     publication = null
     error = caught instanceof Error ? caught.message : "That link could not be read."
@@ -305,8 +306,9 @@ function pdfBytes(bytes: ArrayBuffer): boolean {
   return head.length >= 4 && head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46
 }
 
-async function paperFromPublication(preview: PublicationPreview): Promise<{ filename: string; text: string; note?: string }> {
+async function paperFromPublication(preview: PublicationPreview): Promise<{ filename: string; text: string; note?: string; coverage?: PaperCoverage }> {
   if (preview.source) {
+    let coverage: PaperCoverage | undefined
     const gathered = await documentsForPaper(
       preview.source,
       async (url) => {
@@ -314,12 +316,16 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
         if (!response.ok) return { ok: false, bytes: new Uint8Array() }
         return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()) }
       },
-      (bytes) => extractPdfText(bytes, undefined, WEB_CHAT_PDF_PAGES),
+      async (bytes) => {
+        const extracted = await extractPdfText(bytes, undefined, WEB_CHAT_PDF_PAGES)
+        coverage = coverageFromExtract(extracted)
+        return extracted
+      },
     )
     const text = gathered.documents.map((document) => document.text.trim()).filter(Boolean).join("\n\n")
-    if (text.replace(/\s+/g, "").length >= 5_000) {
+    if (text.trim()) {
       const pdf = gathered.documents.find((document) => /\.pdf$/i.test(document.filename))
-      return { filename: pdf?.filename || gathered.documents[0]?.filename || "paper.pdf", text, ...(gathered.unavailable ? { note: gathered.unavailable } : {}) }
+      return { filename: pdf?.filename || gathered.documents[0]?.filename || "paper.pdf", text, ...(coverage ? { coverage } : {}), ...(gathered.unavailable ? { note: gathered.unavailable } : {}) }
     }
     throw new Error(gathered.unavailable || FULL_TEXT_MISSING)
   }
@@ -327,7 +333,7 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
     const response = await fetch(preview.xmlUrl)
     if (response.ok) {
       const accepted = acceptedText(textFromArticleXml(await response.text()), preview)
-      if (accepted && accepted.text.replace(/\s+/g, "").length >= 5_000) return accepted
+      if (accepted?.text.trim()) return accepted
     }
   }
   const urls = preview.pdfUrls?.length ? preview.pdfUrls : preview.pdfUrl ? [preview.pdfUrl] : []
@@ -347,11 +353,16 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
       }
       const extracted = await readPdfBytes(preview.filename || "paper.pdf", bytes)
       const accepted = acceptedText(extracted.text, preview)
-      if (!accepted || accepted.text.replace(/\s+/g, "").length < 5_000) {
-        last = "The PDF text is too short to be the full paper. AIR will not review an abstract alone."
+      if (!accepted?.text.trim()) {
+        last = FETCHED_TEXT_MISMATCH
         continue
       }
-      return { ...accepted, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || undefined }
+      const judged = assessCoverage({ text: accepted.text, ...extracted.coverage })
+      if (judged.refuse) {
+        last = judged.message
+        continue
+      }
+      return { ...accepted, coverage: extracted.coverage, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || undefined }
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "The download failed."
       last = /failed to fetch/i.test(message) ? `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}` : message
@@ -360,9 +371,24 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
   throw new Error(last)
 }
 
-async function readPdfBytes(filename: string, bytes: ArrayBuffer): Promise<{ filename: string; text: string; note?: string }> {
+function coverageFromExtract(extracted: { sourcePages: number; pagesRead: number; pagesWithText: number; lastPageReached: boolean }): PaperCoverage {
+  return {
+    text: "",
+    sourcePages: extracted.sourcePages,
+    pagesRead: extracted.pagesRead,
+    pagesWithText: extracted.pagesWithText,
+    lastPageReached: extracted.lastPageReached,
+  }
+}
+
+async function readPdfBytes(filename: string, bytes: ArrayBuffer): Promise<{ filename: string; text: string; note?: string; coverage: PaperCoverage }> {
   const extracted = await extractPdfText(new Uint8Array(bytes), undefined, WEB_CHAT_PDF_PAGES)
-  return { filename, text: extracted.text, note: extracted.truncated ? "The PDF was longer than the copy AIR keeps." : undefined }
+  return {
+    filename,
+    text: extracted.text,
+    coverage: coverageFromExtract(extracted),
+    note: extracted.truncated ? "The PDF was longer than the copy AIR keeps." : undefined,
+  }
 }
 
 async function run(): Promise<void> {
@@ -381,11 +407,9 @@ async function run(): Promise<void> {
     if (!paper.text.trim()) {
       throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.")
     }
-    if (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") {
-      const assessed = assessPaperBody(paper.text)
-      if (assessed.refuse) throw new Error(assessed.message)
-    }
-    if (textStatus.startsWith(THIN_BODY_MESSAGE)) throw new Error(textStatus)
+    const assessed = assessCoverage({ text: paper.text, ...paper.coverage, abstractLanding: paper.filename === "abstract.txt" })
+    if (assessed.refuse) throw new Error(assessed.message)
+    if (textStatus.startsWith(THIN_BODY_MESSAGE) || textStatus.startsWith(INCOMPLETE_TEXT_MESSAGE)) throw new Error(textStatus)
     pendingPaper = paper
     requestId = uid("web")
     const packet = packetForLocalPaper({

@@ -3850,11 +3850,9 @@ ${sheet}`;
   }
 
   // src/services/webChat/paperBody.ts
-  var MIN_BODY_CHARS = 5e3;
-  var MIN_PROSE_RATIO = 0.35;
-  var MIN_PAGES_WITH_TEXT = 0.4;
   var SERVER_SHORT_RATIO = 0.7;
   var THIN_BODY_MESSAGE = "Extracted text is too thin to be the paper body. AIR will not send it to the chat.";
+  var INCOMPLETE_TEXT_MESSAGE = "Extracted text does not cover the paper. AIR will not send it to the chat.";
   var ABSTRACT_ONLY_LABEL = "Abstract only";
   function proseLine(line) {
     const trimmed = line.trim();
@@ -3862,39 +3860,53 @@ ${sheet}`;
     const words = trimmed.split(/\s+/).filter((word) => /[A-Za-z]{2,}/.test(word));
     return words.length >= 8;
   }
-  function assessPaperBody(text, pages, kind = "body") {
+  function bodyStats(text, pages) {
     const chars = text.replace(/\s+/g, "").length;
     const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
     const prose = lines.filter((line) => proseLine(line)).length;
-    const proseRatio = lines.length === 0 ? 0 : prose / lines.length;
-    const pagesWithTextRatio = pages && pages.total > 0 ? pages.withText / pages.total : null;
-    const short = chars < MIN_BODY_CHARS;
-    const labels = lines.length >= 4 && proseRatio < MIN_PROSE_RATIO;
-    const sparsePages = pagesWithTextRatio !== null && (pages?.total ?? 0) >= 2 && pagesWithTextRatio < MIN_PAGES_WITH_TEXT;
-    if (kind === "abstract") {
-      return {
-        chars,
-        proseRatio,
-        pagesWithTextRatio,
-        refuse: false,
-        abstractOnly: true,
-        message: abstractOnlyLine(chars)
-      };
-    }
-    const refuse = short || labels || sparsePages;
-    const detail = [
-      `${chars.toLocaleString("en-US")} characters`,
-      `${Math.round(proseRatio * 100)}% prose lines`,
-      pagesWithTextRatio === null ? "" : `text on ${pages?.withText ?? 0} of ${pages?.total ?? 0} pages`
-    ].filter(Boolean).join(", ");
     return {
       chars,
-      proseRatio,
-      pagesWithTextRatio,
-      refuse,
-      abstractOnly: false,
-      message: refuse ? `${THIN_BODY_MESSAGE} (${detail}). A figure or scanned PDF needs a text file of the paper.` : ""
+      proseRatio: lines.length === 0 ? 0 : prose / lines.length,
+      pagesWithTextRatio: pages && pages.total > 0 ? pages.withText / pages.total : null
     };
+  }
+  function assessCoverage(input) {
+    const stats = bodyStats(input.text, input.sourcePages != null && input.pagesWithText != null ? { total: input.sourcePages, withText: input.pagesWithText } : void 0);
+    const reasons = [];
+    if (input.abstractLanding) reasons.push("the text is an abstract, not the paper");
+    if (input.sourcePages != null && input.pagesRead != null && input.pagesRead < input.sourcePages) {
+      reasons.push(`read ${input.pagesRead} of ${input.sourcePages} pages`);
+    }
+    if (input.sourcePages != null && input.sourcePages > 1 && input.lastPageReached === false) {
+      reasons.push("the last page was not in the extract");
+    }
+    if (input.sourcePages != null && input.sourcePages >= 8 && stats.chars < 2500 && (input.pagesWithText ?? 1) <= 2) {
+      reasons.push(`a ${stats.chars.toLocaleString("en-US")}-character extract does not cover ${input.sourcePages} pages`);
+    }
+    if (input.paperTextChars != null && input.paperTextChars >= 8e3 && input.text.length < input.paperTextChars * 0.5) {
+      reasons.push(`extracted ${input.text.length.toLocaleString("en-US")} characters against ${input.paperTextChars.toLocaleString("en-US")} on the paper-text copy`);
+    }
+    const refuse = reasons.length > 0;
+    return {
+      ...stats,
+      refuse,
+      abstractOnly: Boolean(input.abstractLanding),
+      message: refuse ? `${INCOMPLETE_TEXT_MESSAGE} (${reasons.join("; ")}).` : ""
+    };
+  }
+  function assessPaperBody(text, pages, kind = "body") {
+    const stats = bodyStats(text, pages);
+    if (kind === "abstract") {
+      return { ...stats, refuse: true, abstractOnly: true, message: `${INCOMPLETE_TEXT_MESSAGE} (the text is an abstract, not the paper).` };
+    }
+    if (!pages) return { ...stats, refuse: false, abstractOnly: false, message: "" };
+    return assessCoverage({
+      text,
+      sourcePages: pages.total,
+      pagesRead: pages.total,
+      pagesWithText: pages.withText,
+      lastPageReached: pages.total > 0 && pages.withText >= pages.total
+    });
   }
   function abstractOnlyLine(chars) {
     return `${ABSTRACT_ONLY_LABEL} (${chars.toLocaleString("en-US")} chars)`;
@@ -5752,8 +5764,8 @@ ${text}` : text,
         }
       }
       const localPdf = activePacket.files.find((file) => /\.pdf$/i.test(file.filename));
-      if (!fetchedPaper && localPdf && localPdf.text.replace(/\s+/g, "").length >= 80) {
-        const assessed = assessPaperBody(localPdf.text);
+      if (!fetchedPaper && localPdf && localPdf.text.trim()) {
+        const assessed = assessCoverage({ text: localPdf.text, abstractLanding: localPdf.filename === "abstract.txt" });
         if (assessed.refuse) return { ok: false, code: "thin-text", message: assessed.message };
       }
       let paperPlan = null;
@@ -5770,7 +5782,7 @@ ${text}` : text,
       let replacedPlan = false;
       if (fetchedPaper && activePacket.textUrl) {
         const panelLine = fullTextPanelLine(fetchedPaper);
-        if (panelLine.startsWith(THIN_BODY_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine };
+        if (panelLine.startsWith(THIN_BODY_MESSAGE) || panelLine.startsWith(INCOMPLETE_TEXT_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine };
         if (fullTextMissing || isAbstractOnlyPage(fetchedPaper)) {
           notice = panelLine.startsWith("Abstract only") ? panelLine : "Full text unavailable";
           hooks.onProgress?.(notice);

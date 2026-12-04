@@ -623,7 +623,7 @@ describe("live chat composers", () => {
     }
   })
 
-  it("refuses the image-heavy Zenodo 437445 extract before the chat opens", async () => {
+  it("does not refuse a low-prose extract just because it is short", async () => {
     document.body.innerHTML = `<main><textarea id="box" aria-label="Message Grok"></textarea><button id="send" type="submit" aria-label="Send">Send</button></main>`
     const provider = webChatProvider("grok")
     if (!provider) throw new Error("missing grok")
@@ -647,8 +647,8 @@ describe("live chat composers", () => {
       loadTextPage: async () => ({ status: 200, body: poster }),
     })
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.message).toContain("too thin to be the paper body")
-    expect(sent).toHaveLength(0)
+    if (!result.ok) expect(result.message).not.toContain("too thin")
+    expect(result.ok ? "" : result.message).not.toContain("does not cover the paper")
   })
 
   it("pastes the paper when the public text page is not available", async () => {
