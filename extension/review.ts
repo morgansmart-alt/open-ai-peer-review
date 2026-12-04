@@ -9,8 +9,10 @@ import { globalGoalsSendNote, patchReviewProgress, recordStep, renderReviewApp, 
 import { defendedFromReply } from "../src/services/webChat/defence.ts"
 import { defenceRoundCounts, runSummary } from "../src/services/webChat/runSummary.ts"
 import { FETCHED_TEXT_MISMATCH, normalizePublicationLink, resolvePublication, shouldUseFetchedText, textFromArticleXml, type PublicationPreview } from "../src/services/webChat/publication.ts"
-import { reviewAnalysis } from "../src/services/jsonText.ts"
-import { publishedStatus, submissionFromReview } from "../src/services/webChat/submission.ts"
+import { analysisToStore, reviewAnalysis } from "../src/services/jsonText.ts"
+import { assessPaperBody, linkDraft, panelResult, serverShorterWarning, THIN_BODY_MESSAGE } from "../src/services/webChat/paperBody.ts"
+import { choosePaperTextPage, fullTextPanelLine, pdfBodyChars, paperTextRecordId } from "../src/services/webChat/paperText.ts"
+import { alreadyOnBoardMessage, publishedStatus, submissionFromReview } from "../src/services/webChat/submission.ts"
 import { postWebChatSubmission } from "../src/services/webChat/submit.ts"
 import {
   appendResult,
@@ -49,6 +51,8 @@ let error = ""
 let busy = false
 let stepLog: StepLogEntry[] = []
 let confirmThin = false
+let hideResult = false
+let textStatus = ""
 let reviews: StoredReview[] = []
 let sendState: Record<string, "sending" | "published" | "duplicate"> = {}
 let sendNotes: Record<string, string> = {}
@@ -88,13 +92,19 @@ function historyItem(review: StoredReview) {
     selected: selected.has(review.id),
     sendState: sendState[review.id] || rememberedSendState(review, publishedKeys),
     sendNote: sendNotes[review.id] || "",
+    abstractOnly: Boolean(review.abstractOnly),
   }
 }
 
 function paint(): void {
-  const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.id === "publication-link"
-  const draft = typing ? document.activeElement.value : null
-  const caret = typing ? document.activeElement.selectionStart : null
+  const field = document.getElementById("publication-link")
+  const live = field instanceof HTMLInputElement ? field.value : null
+  const focused = field instanceof HTMLInputElement && document.activeElement === field
+  if (live !== null) link = linkDraft(link, live, true)
+  if (focused) {
+    patchReviewProgress(root as HTMLElement, status, stepLog)
+    return
+  }
   const latest = reviews[0]
   renderReviewApp(
     root as HTMLElement,
@@ -104,7 +114,7 @@ function paint(): void {
       profileId,
       fileName: file?.name ?? "",
       link,
-      publication: publication ? { title: publication.title, authors: publication.authors, doi: publication.doi, url: publication.url } : null,
+      publication: publication ? { title: publication.title, authors: publication.authors, doi: publication.doi, url: publication.url, textStatus } : null,
       defend,
       defenceRounds,
       status,
@@ -112,7 +122,7 @@ function paint(): void {
       busy,
       confirmThin,
       stepLog,
-      result: latest ? resultCard(latest) : null,
+      result: panelResult(latest ? resultCard(latest) : null, hideResult),
       history: reviews.map(historyItem),
     } satisfies ReviewModel,
     {
@@ -136,16 +146,18 @@ function paint(): void {
       },
       onLink(value) {
         const next = normalizePublicationLink(value)
+        const field = document.getElementById("publication-link")
+        const focused = field instanceof HTMLInputElement && document.activeElement === field
+        if (next === link) return
         link = next
         publication = null
-        if (next !== value) {
-          const field = document.getElementById("publication-link")
-          if (field instanceof HTMLInputElement && field.value !== next) {
-            const caret = field.selectionStart ?? next.length
-            field.value = next
-            const at = Math.max(0, caret - (value.length - next.length))
-            field.setSelectionRange(at, at)
-          }
+        textStatus = ""
+        if (!focused) return
+        if (field instanceof HTMLInputElement && field.value !== next && /^(?:https?:\/\/){2,}/i.test(value)) {
+          const caret = field.selectionStart ?? next.length
+          field.value = next
+          const at = Math.max(0, caret - (value.length - next.length))
+          field.setSelectionRange(at, at)
         }
       },
       onLookup() {
@@ -195,14 +207,6 @@ function paint(): void {
       },
     },
   )
-  if (draft !== null) {
-    const field = document.getElementById("publication-link")
-    if (field instanceof HTMLInputElement) {
-      field.value = draft
-      field.focus()
-      if (caret !== null) field.setSelectionRange(caret, caret)
-    }
-  }
 }
 
 async function readPaper(next: File): Promise<{ filename: string; text: string; note?: string }> {
@@ -229,13 +233,39 @@ function send(message: Record<string, unknown>): Promise<{ ok?: boolean; message
 async function lookup(): Promise<void> {
   if (!link.trim() || busy) return
   busy = true
+  hideResult = true
+  textStatus = ""
+  pendingPaper = null
   error = ""
   status = "Looking up that publication…"
   paint()
   try {
     publication = await resolvePublication(link.trim(), (url, init) => fetch(url, init))
-    status = "Check the title and authors, then click Review my paper."
-    error = ""
+    status = "Reading the full text…"
+    paint()
+    const paper = await paperFromPublication(publication)
+    pendingPaper = paper
+    const recordId = publication.source ? paperTextRecordId(publication.source) : ""
+    const page = recordId
+      ? await choosePaperTextPage(recordId, async (url) => {
+          const response = await fetch(url)
+          return { status: response.status, body: await response.text() }
+        })
+      : null
+    const pageLine = page ? fullTextPanelLine(page.body) : ""
+    const assessed = assessPaperBody(paper.text)
+    const localLine = paper.filename === "abstract.txt"
+      ? `Abstract only (${paper.text.length.toLocaleString("en-US")} chars)`
+      : assessed.refuse && (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt")
+        ? assessed.message
+        : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`
+    const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0
+    const warning = page ? serverShorterWarning(serverChars, paper.text.length) : ""
+    textStatus = [pageLine || localLine, warning].filter(Boolean).join(" ")
+    status = textStatus.startsWith(THIN_BODY_MESSAGE)
+      ? textStatus
+      : "Check the title, authors, and full-text line, then click Review my paper."
+    error = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : ""
   } catch (caught) {
     publication = null
     error = caught instanceof Error ? caught.message : "That link could not be read."
@@ -314,10 +344,15 @@ async function run(): Promise<void> {
   stepLog = rememberStep("Review", "reading")
   paint()
   try {
-    const paper = file ? await readPaper(file) : await paperFromPublication(publication as PublicationPreview)
+    const paper = file ? await readPaper(file) : pendingPaper?.text ? pendingPaper : await paperFromPublication(publication as PublicationPreview)
     if (!paper.text.trim()) {
       throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.")
     }
+    if (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") {
+      const assessed = assessPaperBody(paper.text)
+      if (assessed.refuse) throw new Error(assessed.message)
+    }
+    if (textStatus.startsWith(THIN_BODY_MESSAGE)) throw new Error(textStatus)
     pendingPaper = paper
     requestId = uid("web")
     const packet = packetForLocalPaper({
@@ -328,6 +363,7 @@ async function run(): Promise<void> {
       filename: paper.filename,
       text: paper.text,
       source: publication?.source ?? (publication ? { ...localPaperRecord(paper.filename), doi: publication.doi || "local-file", title: publication.title, creators: publication.authors.map((name) => ({ name })), htmlUrl: publication.url, description: publication.abstractText || "" } : null),
+      localExtractChars: paper.text.length,
     })
     status = paper.note ? `${paper.note} Opening ${provider.label}. Stay on that tab.` : `Opening ${provider.label}. Stay on that tab.`
     paint()
@@ -341,7 +377,7 @@ async function run(): Promise<void> {
   }
 }
 
-chrome.runtime.onMessage.addListener((message: { source?: string; type?: string; requestId?: string; text?: string; message?: string; step?: string; status?: string; detail?: string; defendedText?: string | null; transcript?: { round: number; kind: string; text: string }[]; stopped?: boolean; chatModel?: string; notice?: string }) => {
+chrome.runtime.onMessage.addListener((message: { source?: string; type?: string; requestId?: string; text?: string; message?: string; step?: string; status?: string; detail?: string; defendedText?: string | null; transcript?: { round: number; kind: string; text: string }[]; stopped?: boolean; chatModel?: string; notice?: string; textSha256?: string; textChars?: number; textExtracted?: number; textParts?: number; textPartsAcked?: number; abstractOnly?: boolean }) => {
   if (!message || message.source !== EXTENSION_SOURCE || message.requestId !== requestId) return
   if (message.type === "air-web-chat-progress" && message.message) {
     if (!busy) return
@@ -365,11 +401,11 @@ chrome.runtime.onMessage.addListener((message: { source?: string; type?: string;
     return
   }
   if (message.type === "air-web-chat-result") {
-    void finish(message.text ?? "", message.defendedText ?? null, message.transcript ?? [], Boolean(message.stopped), message.chatModel, message.notice)
+    void finish(message.text ?? "", message.defendedText ?? null, message.transcript ?? [], Boolean(message.stopped), message.chatModel, message.notice, message)
   }
 })
 
-async function finish(raw: string, defendedRaw: string | null, transcript: { round: number; kind: string; text: string }[], stopped: boolean, chatModel?: string, notice?: string): Promise<void> {
+async function finish(raw: string, defendedRaw: string | null, transcript: { round: number; kind: string; text: string }[], stopped: boolean, chatModel?: string, notice?: string, receipt?: { textSha256?: string; textChars?: number; textExtracted?: number; textParts?: number; textPartsAcked?: number; abstractOnly?: boolean }): Promise<void> {
   const criteria = readingCriteria(officialCriteria, profileId, false)
   const accepted = acceptWebChatResult(raw, criteria)
   if (!accepted.ok) {
@@ -392,8 +428,14 @@ async function finish(raw: string, defendedRaw: string | null, transcript: { rou
     text: pendingPaper?.text,
   })
   stored.defenceTranscript = transcript
-  const analysis = reviewAnalysis(raw).slice(0, 12_000)
+  const analysis = analysisToStore(raw, accepted.report.summary)
   if (analysis) stored.analysis = analysis
+  if (receipt?.textSha256) stored.textSha256 = receipt.textSha256
+  if (typeof receipt?.textChars === "number") stored.textChars = receipt.textChars
+  if (typeof receipt?.textExtracted === "number") stored.textExtracted = receipt.textExtracted
+  if (typeof receipt?.textParts === "number") stored.textParts = receipt.textParts
+  if (typeof receipt?.textPartsAcked === "number") stored.textPartsAcked = receipt.textPartsAcked
+  if (receipt?.abstractOnly || (notice ?? "").startsWith("Abstract only")) stored.abstractOnly = true
   const defenceAnalysis = defendedRaw ? reviewAnalysis(defendedRaw).slice(0, 12_000) : ""
   if (defenceAnalysis) stored.defenceAnalysis = defenceAnalysis
   if (defended?.ok) {
@@ -408,6 +450,7 @@ async function finish(raw: string, defendedRaw: string | null, transcript: { rou
     notice = [notice, THIN_EXTRACT_WARNING].filter(Boolean).join(" ")
   }
   if (notice?.trim()) stored.sourceNote = notice.trim()
+  hideResult = false
   reviews = appendResult(reviews, stored)
   await storageSet(RESULT_STORAGE_KEY, reviews)
   const rounds = defenceRoundCounts(transcript)
@@ -486,7 +529,7 @@ async function sendScores(ids: string[]): Promise<void> {
         } else if (response.duplicate) {
           sendState[review.id] = "duplicate"
           publishedKeys[publishedResultKey(review)] = "duplicate"
-          const message = [publishedStatus(review.title, built.submission, true), globalGoalsSendNote(built.submission.scores)].filter(Boolean).join(" · ")
+          const message = [alreadyOnBoardMessage(review.title, response.existingScore ?? null, response.existingAt ?? null), globalGoalsSendNote(built.submission.scores)].filter(Boolean).join(" · ")
           sendNotes[review.id] = message
           notes.push(message)
         } else {

@@ -1,4 +1,5 @@
 import { isBonusCriterion } from "../../domain/criteria.ts"
+import { deliveryComplete } from "./paperBody.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { criteriaForReview, describeScoring } from "../../domain/scoring.ts"
 import type { AirFeedback, CriteriaSet, StoredReview } from "../../domain/types.ts"
@@ -12,7 +13,7 @@ export const AIR_SITE_URL = "https://morgansmart-alt.github.io/open-ai-peer-revi
 /** Scores are posted straight to the Supabase function. GitHub Pages does not receive them. */
 export const WEB_CHAT_SUBMIT_URL = "https://lotswxboafsenmszijpf.supabase.co/functions/v1/submit-web-chat"
 
-const TOP_KEYS = new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis"])
+const TOP_KEYS = new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis", "textSha256", "textChars", "textExtracted", "textParts", "textPartsAcked"])
 /** The prose before the score sheet. The payload is one jsonb column, so this needs no new SQL. */
 export const ANALYSIS_LIMIT = 12_000
 const DEFENDED_KEYS = new Set(["label", "overallScore", "recommendation", "summary", "scores"])
@@ -55,6 +56,12 @@ export interface WebChatSubmission {
   analysis?: string
   /** Prose argument before the after-defence score sheet. Not used in the score. */
   defenceAnalysis?: string
+  /** SHA-256 of the exact paper text that was sent. Not used in the score. */
+  textSha256?: string
+  textChars?: number
+  textExtracted?: number
+  textParts?: number
+  textPartsAcked?: number
 }
 
 export interface SubmissionRow {
@@ -148,6 +155,12 @@ export function submissionFromReview(review: StoredReview, site: string): { ok: 
   if (!paperKey) {
     return { ok: false, error: `${review.title || "This score"} has no DOI or paper link, so it was not sent. Paste a Zenodo, DOI, or arXiv link and review again.` }
   }
+  if (review.abstractOnly) {
+    return { ok: false, error: "Abstract only. This score was not sent to the leaderboard." }
+  }
+  if (review.textExtracted && !deliveryComplete(review.textChars ?? 0, review.textExtracted, review.textPartsAcked ?? 0, review.textParts ?? 0)) {
+    return { ok: false, error: `sent ${review.textChars ?? 0} of ${review.textExtracted} chars, ${review.textPartsAcked ?? 0}/${review.textParts ?? 0} parts. The paper was not sent in full, so this score was not posted.` }
+  }
   const defended = postedDefended(review.defended)
   const summary = stripChatShareLinks(review.report.summary)
   const submission: WebChatSubmission = {
@@ -167,6 +180,11 @@ export function submissionFromReview(review: StoredReview, site: string): { ok: 
     ...(review.report.airFeedback ? { airFeedback: review.report.airFeedback } : {}),
     ...(review.analysis ? { analysis: stripChatShareLinks(review.analysis).slice(0, ANALYSIS_LIMIT) } : {}),
     ...(review.defenceAnalysis ? { defenceAnalysis: stripChatShareLinks(review.defenceAnalysis).slice(0, ANALYSIS_LIMIT) } : {}),
+    ...(review.textSha256 ? { textSha256: review.textSha256 } : {}),
+    ...(typeof review.textChars === "number" ? { textChars: review.textChars } : {}),
+    ...(typeof review.textExtracted === "number" ? { textExtracted: review.textExtracted } : {}),
+    ...(typeof review.textParts === "number" ? { textParts: review.textParts } : {}),
+    ...(typeof review.textPartsAcked === "number" ? { textPartsAcked: review.textPartsAcked } : {}),
   }
   const checked = validateWebChatSubmission(submission, criteria)
   if (checked.ok) return { ok: true, submission: checked.submission }
@@ -255,6 +273,11 @@ export function validateWebChatSubmission(
       ...(airFeedback ? { airFeedback } : {}),
       ...(analysis ? { analysis } : {}),
       ...(defenceAnalysis ? { defenceAnalysis } : {}),
+      ...(hexSha(input.textSha256) ? { textSha256: hexSha(input.textSha256) } : {}),
+      ...(countField(input.textChars) !== null ? { textChars: countField(input.textChars) as number } : {}),
+      ...(countField(input.textExtracted) !== null ? { textExtracted: countField(input.textExtracted) as number } : {}),
+      ...(countField(input.textParts) !== null ? { textParts: countField(input.textParts) as number } : {}),
+      ...(countField(input.textPartsAcked) !== null ? { textPartsAcked: countField(input.textPartsAcked) as number } : {}),
     },
   }
 }
@@ -288,6 +311,17 @@ function readDefended(
   return { ok: true, score: { label: "after author defence", overallScore, recommendation, summary, scores } }
 }
 
+function hexSha(value: unknown): string {
+  const text = clip(value, 80)
+  return /^[a-f0-9]{64}$/i.test(text) ? text.toLowerCase() : ""
+}
+
+function countField(value: unknown): number | null {
+  const count = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN
+  if (!Number.isInteger(count) || count < 0 || count > 8_000_000) return null
+  return count
+}
+
 function postedDefended(defended: StoredReview["defended"]): DefendedScore | undefined {
   if (!defended || !Number.isFinite(Number(defended.overallScore))) return undefined
   return {
@@ -308,6 +342,13 @@ export function publishedStatus(title: string, submission: WebChatSubmission, du
   const score = submission.overallScore.toFixed(2)
   const lead = duplicate ? "Already on board" : "Published"
   return `${lead}: ${title} · ${paper} · ${score}`
+}
+
+/** The board keeps one row per DOI, site, and model. A repeat names the row that is already there. */
+export function alreadyOnBoardMessage(title: string, score: number | null, at: string | null): string {
+  const scored = score === null || !Number.isFinite(score) ? "an earlier score" : Number(score).toFixed(2)
+  const day = at && Number.isFinite(Date.parse(at)) ? at.slice(0, 10) : "an earlier date"
+  return `Already on board: ${title} · existing score ${scored} · ${day}. A new review of the same DOI, site, and model is not stored.`
 }
 
 export function toSubmissionRow(submission: WebChatSubmission): SubmissionRow {

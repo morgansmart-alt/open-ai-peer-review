@@ -2609,6 +2609,15 @@ ${text2.slice(end + 1)}`;
     }
     return rest;
   }
+  function analysisToStore(raw, summary) {
+    const prose = reviewAnalysis(raw).trim();
+    if (prose.length >= 40) return prose.slice(0, 12e3);
+    const embedded = raw.match(/"analysis"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    const fromSheet = embedded?.[1]?.replace(/\\n/g, "\n").replace(/\\"/g, '"').trim() ?? "";
+    if (fromSheet.length >= 40) return fromSheet.slice(0, 12e3);
+    if (prose) return prose.slice(0, 12e3);
+    return summary.trim().slice(0, 12e3);
+  }
   function parseModelJson(raw, criterionIds) {
     if (raw.includes("```")) {
       const required2 = requiredCriterionIds(criterionIds);
@@ -3419,8 +3428,76 @@ ${text2.slice(end + 1)}`;
     ].join("\n");
   }
 
+  // src/services/webChat/paperBody.ts
+  var MIN_BODY_CHARS = 5e3;
+  var MIN_PROSE_RATIO = 0.35;
+  var MIN_PAGES_WITH_TEXT = 0.4;
+  var SERVER_SHORT_RATIO = 0.7;
+  var THIN_BODY_MESSAGE = "Extracted text is too thin to be the paper body. AIR will not send it to the chat.";
+  var ABSTRACT_ONLY_LABEL = "Abstract only";
+  function proseLine(line) {
+    const trimmed = line.trim();
+    if (trimmed.length < 40) return false;
+    const words = trimmed.split(/\s+/).filter((word) => /[A-Za-z]{2,}/.test(word));
+    return words.length >= 8;
+  }
+  function assessPaperBody(text2, pages, kind = "body") {
+    const chars = text2.replace(/\s+/g, "").length;
+    const lines = text2.split(/\n/).map((line) => line.trim()).filter(Boolean);
+    const prose = lines.filter((line) => proseLine(line)).length;
+    const proseRatio = lines.length === 0 ? 0 : prose / lines.length;
+    const pagesWithTextRatio = pages && pages.total > 0 ? pages.withText / pages.total : null;
+    const short = chars < MIN_BODY_CHARS;
+    const labels = lines.length >= 4 && proseRatio < MIN_PROSE_RATIO;
+    const sparsePages = pagesWithTextRatio !== null && (pages?.total ?? 0) >= 2 && pagesWithTextRatio < MIN_PAGES_WITH_TEXT;
+    if (kind === "abstract") {
+      return {
+        chars,
+        proseRatio,
+        pagesWithTextRatio,
+        refuse: false,
+        abstractOnly: true,
+        message: abstractOnlyLine(chars)
+      };
+    }
+    const refuse = short || labels || sparsePages;
+    const detail = [
+      `${chars.toLocaleString("en-US")} characters`,
+      `${Math.round(proseRatio * 100)}% prose lines`,
+      pagesWithTextRatio === null ? "" : `text on ${pages?.withText ?? 0} of ${pages?.total ?? 0} pages`
+    ].filter(Boolean).join(", ");
+    return {
+      chars,
+      proseRatio,
+      pagesWithTextRatio,
+      refuse,
+      abstractOnly: false,
+      message: refuse ? `${THIN_BODY_MESSAGE} (${detail}). A figure or scanned PDF needs a text file of the paper.` : ""
+    };
+  }
+  function abstractOnlyLine(chars) {
+    return `${ABSTRACT_ONLY_LABEL} (${chars.toLocaleString("en-US")} chars)`;
+  }
+  function deliveryComplete(sent, extracted, acked, parts) {
+    return extracted > 0 && sent >= extracted && parts > 0 && acked >= parts;
+  }
+  function serverShorterWarning(serverChars, localChars) {
+    if (localChars <= 0 || serverChars <= 0) return "";
+    if (serverChars >= localChars * SERVER_SHORT_RATIO) return "";
+    return `The paper-text copy is shorter than the PDF opened here (${serverChars.toLocaleString("en-US")} vs ${localChars.toLocaleString("en-US")} characters).`;
+  }
+  function linkDraft(modelValue, typed, focused) {
+    if (focused && typed !== null) return typed;
+    return modelValue;
+  }
+  function panelResult(latest, lookupInProgress) {
+    return lookupInProgress ? null : latest;
+  }
+
   // src/services/webChat/paperText.ts
+  var FULL_TEXT_UNAVAILABLE = "Full text unavailable";
   var PAPER_TEXT_ORIGIN = "https://morgansmart-alt.github.io/open-ai-peer-review";
+  var PAPER_TEXT_FUNCTION = "https://lotswxboafsenmszijpf.supabase.co/functions/v1/paper-text";
   function paperTextRecordId(record) {
     const id = (record.id ?? "").trim();
     if (/^\d+$/.test(id)) return id;
@@ -3429,6 +3506,36 @@ ${text2.slice(end + 1)}`;
   }
   function paperTextUrl(recordId, origin = PAPER_TEXT_ORIGIN) {
     return `${origin.replace(/\/$/, "")}/paper-text/${encodeURIComponent(recordId)}.txt`;
+  }
+  function paperTextFunctionUrl(recordId, endpoint = PAPER_TEXT_FUNCTION) {
+    return `${endpoint.replace(/\/$/, "")}?id=${encodeURIComponent(recordId)}`;
+  }
+  function paperTextCandidates(recordId) {
+    return [paperTextUrl(recordId), paperTextFunctionUrl(recordId)];
+  }
+  function paperPageRank(page) {
+    const pdf = pdfBodyChars(page.body);
+    const closed = pageSaysFilesClosed(page.body) || pageSaysFullTextUnavailable(page.body) && pdf === 0;
+    const service = page.url.includes("/functions/v1/paper-text") ? 1 : 0;
+    if (pdf > 0 && !pageSaysFilesClosed(page.body)) return 300 + service;
+    if (pdf > 0) return 200 + service;
+    if (!closed && /^##\s+\S+/m.test(page.body)) return 100 + service;
+    return service;
+  }
+  async function choosePaperTextPage(recordId, load2) {
+    const found = [];
+    for (const url of paperTextCandidates(recordId)) {
+      try {
+        const loaded = await load2(url);
+        if (textPageHasPaper(loaded.status, loaded.body)) found.push({ url, body: loaded.body, total: loaded.total ?? loaded.body.length });
+      } catch {
+      }
+    }
+    found.sort((left, right) => paperPageRank(right) - paperPageRank(left));
+    const best = found[0];
+    if (!best) return null;
+    const unavailable = isAbstractOnlyPage(best.body) || fullTextPanelLine(best.body) === "Full text unavailable";
+    return { url: best.url, body: best.body, total: best.total, unavailable };
   }
   function isPublicPaperTextUrl(url) {
     try {
@@ -3443,6 +3550,60 @@ ${text2.slice(end + 1)}`;
     } catch {
       return false;
     }
+  }
+  var FILES_CLOSED = /the files on this record are not public/i;
+  function pageSaysFullTextUnavailable(body) {
+    return new RegExp(`(?:^|\\n)${FULL_TEXT_UNAVAILABLE}\\.`, "m").test(body);
+  }
+  function pageSaysFilesClosed(body) {
+    return FILES_CLOSED.test(body);
+  }
+  function pdfBodyChars(page) {
+    let count = 0;
+    for (const chunk of page.split(/\n(?=## )/)) {
+      const heading = chunk.trimStart().match(/^##\s+(.+)$/m)?.[1]?.trim() ?? "";
+      if (!/\.pdf\b/i.test(heading)) continue;
+      count += chunk.replace(/^##\s+.+\n?/, "").trim().length;
+    }
+    return count;
+  }
+  function fileSections(body, pdfOnly) {
+    const chunks = [];
+    for (const chunk of body.split(/\n(?=## )/)) {
+      const heading = chunk.trimStart().match(/^##\s+(.+)$/m)?.[1]?.trim() ?? "";
+      if (!heading) continue;
+      if (pdfOnly && !/\.pdf\b/i.test(heading)) continue;
+      chunks.push(chunk.replace(/^##\s+.+\n?/, "").trim());
+    }
+    return chunks.filter(Boolean);
+  }
+  function isAbstractOnlyPage(body) {
+    if (fileSections(body, false).length > 0 && !pageSaysFilesClosed(body)) return false;
+    return pageSaysFilesClosed(body) || pageSaysFullTextUnavailable(body);
+  }
+  function fullTextPanelLine(body) {
+    const pdf = pdfBodyChars(body);
+    if (pdf > 0 && !pageSaysFilesClosed(body)) {
+      const assessed = assessPaperBody(fileSections(body, true).join("\n\n"));
+      if (assessed.refuse) return assessed.message;
+      return `Full text included (${pdf.toLocaleString("en-US")} chars from PDF)`;
+    }
+    const files = fileSections(body, false).join("\n\n");
+    if (files && !pageSaysFilesClosed(body)) {
+      const assessed = assessPaperBody(files);
+      if (assessed.refuse) return assessed.message;
+      return `Full text included (${files.length.toLocaleString("en-US")} chars)`;
+    }
+    if (isAbstractOnlyPage(body) || body.trim().length >= 80) return abstractOnlyLine(body.trim().length);
+    return "Full text unavailable";
+  }
+  var PAPER_PAGE_MARKER = /Zenodo record:|Version DOI:|Open Research Europe|10\.12688\/openreseurope|open-research-europe\.ec\.europa\.eu/i;
+  function textPageHasPaper(status2, body) {
+    if (status2 !== 200) return false;
+    if (/<div id=["']root["']>\s*<\/div>/.test(body) && !PAPER_PAGE_MARKER.test(body)) return false;
+    const text2 = body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (!PAPER_PAGE_MARKER.test(text2)) return false;
+    return text2.length >= 80;
   }
 
   // src/services/webChat/packet.ts
@@ -3478,7 +3639,8 @@ ${text2.slice(end + 1)}`;
       ...options.criterionProfile ? { criterionProfile: options.criterionProfile } : {},
       ...textUrl && isPublicPaperTextUrl(textUrl) ? { textUrl } : {},
       ...options.record.title.trim() ? { paperTitle: options.record.title.trim() } : {},
-      ...options.record.creators[0]?.name ? { paperAuthor: options.record.creators[0].name } : {}
+      ...options.record.creators[0]?.name ? { paperAuthor: options.record.creators[0].name } : {},
+      ...options.localExtractChars ? { localExtractChars: options.localExtractChars } : {}
     };
   }
 
@@ -3616,7 +3778,13 @@ ${text2.slice(end + 1)}`;
     link2.spellcheck = false;
     link2.placeholder = "https://zenodo.org/records/\u2026";
     link2.value = model.link;
+    link2.title = model.link;
     link2.addEventListener("input", () => actions.onLink(link2.value));
+    link2.addEventListener("blur", () => {
+      link2.scrollLeft = 0;
+      link2.title = link2.value;
+      actions.onLink(link2.value);
+    });
     linkLabel.append(link2);
     const lookup2 = el(form, "button", "Look up this link", "quiet");
     lookup2.type = "button";
@@ -3629,6 +3797,10 @@ ${text2.slice(end + 1)}`;
       el(preview, "p", model.publication.title, "score");
       el(preview, "p", model.publication.authors.join(", ") || "Authors were not listed");
       el(preview, "p", [model.publication.doi, model.publication.url].filter(Boolean).join(" \xB7 "), "note");
+      if (model.publication.textStatus) {
+        const textStatus2 = el(preview, "p", model.publication.textStatus, "note");
+        textStatus2.id = "text-status";
+      }
     }
     const defendLabel = el(form, "label", "Defend my paper");
     const defend2 = document.createElement("input");
@@ -3721,8 +3893,8 @@ ${text2.slice(end + 1)}`;
       }
       if (model.result.notice) {
         const defenceFailed = model.result.notice.includes("Defence step failed:");
-        const included = model.result.notice.startsWith("Full text included");
-        const tone = defenceFailed ? "warn" : included ? "note" : model.result.notice.startsWith("Full text unavailable") ? "note" : "mismatch";
+        const included = model.result.notice.startsWith("Full text included") || model.result.notice.startsWith("sent ");
+        const tone = defenceFailed ? "warn" : included ? "note" : model.result.notice.startsWith("Full text unavailable") || model.result.notice.startsWith("Abstract only") ? "note" : "mismatch";
         const note = el(card, "p", defenceFailed ? model.result.notice.slice(model.result.notice.indexOf("Defence step failed:")) : model.result.notice, tone);
         note.id = defenceFailed ? "defence-notice" : "text-page-note";
       }
@@ -3771,11 +3943,11 @@ ${text2.slice(end + 1)}`;
           const note = el(row, "p", item.sendNote, item.sendNote.startsWith("Published") || item.sendNote.startsWith("Already on board") ? "status" : "error");
           note.setAttribute("role", "alert");
         }
-        const sendLabel = item.sendState === "sending" ? "Sending\u2026" : item.sendState === "published" ? "Published" : item.sendState === "duplicate" ? "Already on board" : "Send to Global Good Idea leaderboard";
+        const sendLabel = item.sendState === "sending" ? "Sending\u2026" : "Send to Global Good Idea leaderboard";
         const send2 = el(row, "button", sendLabel, "quiet");
         send2.type = "button";
         send2.id = `send-${item.id}`;
-        send2.disabled = Boolean(item.mismatch) || Boolean(item.sendState) || model.busy;
+        send2.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || model.busy;
         if (!send2.disabled) send2.addEventListener("click", () => actions.onSend(item.id));
       }
       const sendSelected = el(form, "button", model.confirmThin ? "Send selected anyway" : "Send selected", "quiet");
@@ -4164,7 +4336,8 @@ ${text2.slice(end + 1)}`;
       criterionProfile: options.criterionProfile,
       record,
       documents: [{ filename: options.filename, text: options.text }],
-      useTextPage: Boolean(paperTextRecordId(record))
+      useTextPage: Boolean(paperTextRecordId(record)),
+      localExtractChars: options.localExtractChars
     });
   }
   function stripChatShareLinks(value) {
@@ -4307,7 +4480,7 @@ ${JSON.stringify(report)}`),
   // src/services/webChat/submission.ts
   var SUBMIT_WINDOW_MS = 10 * 60 * 1e3;
   var WEB_CHAT_SUBMIT_URL = "https://lotswxboafsenmszijpf.supabase.co/functions/v1/submit-web-chat";
-  var TOP_KEYS = /* @__PURE__ */ new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis"]);
+  var TOP_KEYS = /* @__PURE__ */ new Set(["source", "tier", "paper", "site", "model", "criteriaVersion", "criterionProfile", "scores", "summary", "overallScore", "recommendation", "createdAt", "defended", "airFeedback", "analysis", "defenceAnalysis", "textSha256", "textChars", "textExtracted", "textParts", "textPartsAcked"]);
   var ANALYSIS_LIMIT = 12e3;
   var DEFENDED_KEYS = /* @__PURE__ */ new Set(["label", "overallScore", "recommendation", "summary", "scores"]);
   var PAPER_KEYS = /* @__PURE__ */ new Set(["title", "doi", "url"]);
@@ -4365,6 +4538,12 @@ ${JSON.stringify(report)}`),
     if (!paperKey) {
       return { ok: false, error: `${review.title || "This score"} has no DOI or paper link, so it was not sent. Paste a Zenodo, DOI, or arXiv link and review again.` };
     }
+    if (review.abstractOnly) {
+      return { ok: false, error: "Abstract only. This score was not sent to the leaderboard." };
+    }
+    if (review.textExtracted && !deliveryComplete(review.textChars ?? 0, review.textExtracted, review.textPartsAcked ?? 0, review.textParts ?? 0)) {
+      return { ok: false, error: `sent ${review.textChars ?? 0} of ${review.textExtracted} chars, ${review.textPartsAcked ?? 0}/${review.textParts ?? 0} parts. The paper was not sent in full, so this score was not posted.` };
+    }
     const defended = postedDefended(review.defended);
     const summary = stripChatShareLinks(review.report.summary);
     const submission = {
@@ -4383,7 +4562,12 @@ ${JSON.stringify(report)}`),
       ...defended ? { defended } : {},
       ...review.report.airFeedback ? { airFeedback: review.report.airFeedback } : {},
       ...review.analysis ? { analysis: stripChatShareLinks(review.analysis).slice(0, ANALYSIS_LIMIT) } : {},
-      ...review.defenceAnalysis ? { defenceAnalysis: stripChatShareLinks(review.defenceAnalysis).slice(0, ANALYSIS_LIMIT) } : {}
+      ...review.defenceAnalysis ? { defenceAnalysis: stripChatShareLinks(review.defenceAnalysis).slice(0, ANALYSIS_LIMIT) } : {},
+      ...review.textSha256 ? { textSha256: review.textSha256 } : {},
+      ...typeof review.textChars === "number" ? { textChars: review.textChars } : {},
+      ...typeof review.textExtracted === "number" ? { textExtracted: review.textExtracted } : {},
+      ...typeof review.textParts === "number" ? { textParts: review.textParts } : {},
+      ...typeof review.textPartsAcked === "number" ? { textPartsAcked: review.textPartsAcked } : {}
     };
     const checked = validateWebChatSubmission(submission, criteria);
     if (checked.ok) return { ok: true, submission: checked.submission };
@@ -4467,7 +4651,12 @@ ${JSON.stringify(report)}`),
         ...defended.score ? { defended: defended.score } : {},
         ...airFeedback ? { airFeedback } : {},
         ...analysis ? { analysis } : {},
-        ...defenceAnalysis ? { defenceAnalysis } : {}
+        ...defenceAnalysis ? { defenceAnalysis } : {},
+        ...hexSha(input.textSha256) ? { textSha256: hexSha(input.textSha256) } : {},
+        ...countField(input.textChars) !== null ? { textChars: countField(input.textChars) } : {},
+        ...countField(input.textExtracted) !== null ? { textExtracted: countField(input.textExtracted) } : {},
+        ...countField(input.textParts) !== null ? { textParts: countField(input.textParts) } : {},
+        ...countField(input.textPartsAcked) !== null ? { textPartsAcked: countField(input.textPartsAcked) } : {}
       }
     };
   }
@@ -4494,6 +4683,15 @@ ${JSON.stringify(report)}`),
     const recommendation = clip3(input.recommendation, 80);
     return { ok: true, score: { label: "after author defence", overallScore, recommendation, summary, scores } };
   }
+  function hexSha(value) {
+    const text2 = clip3(value, 80);
+    return /^[a-f0-9]{64}$/i.test(text2) ? text2.toLowerCase() : "";
+  }
+  function countField(value) {
+    const count = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+    if (!Number.isInteger(count) || count < 0 || count > 8e6) return null;
+    return count;
+  }
   function postedDefended(defended) {
     if (!defended || !Number.isFinite(Number(defended.overallScore))) return void 0;
     return {
@@ -4513,6 +4711,11 @@ ${JSON.stringify(report)}`),
     const score = submission.overallScore.toFixed(2);
     const lead = duplicate ? "Already on board" : "Published";
     return `${lead}: ${title} \xB7 ${paper} \xB7 ${score}`;
+  }
+  function alreadyOnBoardMessage(title, score, at) {
+    const scored = score === null || !Number.isFinite(score) ? "an earlier score" : Number(score).toFixed(2);
+    const day = at && Number.isFinite(Date.parse(at)) ? at.slice(0, 10) : "an earlier date";
+    return `Already on board: ${title} \xB7 existing score ${scored} \xB7 ${day}. A new review of the same DOI, site, and model is not stored.`;
   }
 
   // src/services/webChat/submit.ts
@@ -4538,7 +4741,14 @@ ${JSON.stringify(report)}`),
     });
     const payload = await response.json().catch(() => null);
     const error2 = payload?.error || payload?.message;
-    return { ok: response.ok, status: response.status, error: error2, duplicate: payload?.duplicate };
+    return {
+      ok: response.ok,
+      status: response.status,
+      error: error2,
+      duplicate: payload?.duplicate,
+      existingScore: typeof payload?.existingScore === "number" ? payload.existingScore : null,
+      existingAt: typeof payload?.existingAt === "string" ? payload.existingAt : null
+    };
   }
 
   // extension/review.ts
@@ -4558,6 +4768,8 @@ ${JSON.stringify(report)}`),
   var busy = false;
   var stepLog = [];
   var confirmThin = false;
+  var hideResult = false;
+  var textStatus = "";
   var reviews = [];
   var sendState = {};
   var sendNotes = {};
@@ -4592,13 +4804,19 @@ ${JSON.stringify(report)}`),
       mismatch: Boolean(card.mismatch),
       selected: selected.has(review.id),
       sendState: sendState[review.id] || rememberedSendState(review, publishedKeys),
-      sendNote: sendNotes[review.id] || ""
+      sendNote: sendNotes[review.id] || "",
+      abstractOnly: Boolean(review.abstractOnly)
     };
   }
   function paint() {
-    const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.id === "publication-link";
-    const draft = typing ? document.activeElement.value : null;
-    const caret = typing ? document.activeElement.selectionStart : null;
+    const field = document.getElementById("publication-link");
+    const live = field instanceof HTMLInputElement ? field.value : null;
+    const focused = field instanceof HTMLInputElement && document.activeElement === field;
+    if (live !== null) link = linkDraft(link, live, true);
+    if (focused) {
+      patchReviewProgress(root, status, stepLog);
+      return;
+    }
     const latest = reviews[0];
     renderReviewApp(
       root,
@@ -4608,7 +4826,7 @@ ${JSON.stringify(report)}`),
         profileId,
         fileName: file?.name ?? "",
         link,
-        publication: publication ? { title: publication.title, authors: publication.authors, doi: publication.doi, url: publication.url } : null,
+        publication: publication ? { title: publication.title, authors: publication.authors, doi: publication.doi, url: publication.url, textStatus } : null,
         defend,
         defenceRounds,
         status,
@@ -4616,7 +4834,7 @@ ${JSON.stringify(report)}`),
         busy,
         confirmThin,
         stepLog,
-        result: latest ? resultCard(latest) : null,
+        result: panelResult(latest ? resultCard(latest) : null, hideResult),
         history: reviews.map(historyItem)
       },
       {
@@ -4640,16 +4858,18 @@ ${JSON.stringify(report)}`),
         },
         onLink(value) {
           const next = normalizePublicationLink(value);
+          const field2 = document.getElementById("publication-link");
+          const focused2 = field2 instanceof HTMLInputElement && document.activeElement === field2;
+          if (next === link) return;
           link = next;
           publication = null;
-          if (next !== value) {
-            const field = document.getElementById("publication-link");
-            if (field instanceof HTMLInputElement && field.value !== next) {
-              const caret2 = field.selectionStart ?? next.length;
-              field.value = next;
-              const at = Math.max(0, caret2 - (value.length - next.length));
-              field.setSelectionRange(at, at);
-            }
+          textStatus = "";
+          if (!focused2) return;
+          if (field2 instanceof HTMLInputElement && field2.value !== next && /^(?:https?:\/\/){2,}/i.test(value)) {
+            const caret = field2.selectionStart ?? next.length;
+            field2.value = next;
+            const at = Math.max(0, caret - (value.length - next.length));
+            field2.setSelectionRange(at, at);
           }
         },
         onLookup() {
@@ -4699,14 +4919,6 @@ ${JSON.stringify(report)}`),
         }
       }
     );
-    if (draft !== null) {
-      const field = document.getElementById("publication-link");
-      if (field instanceof HTMLInputElement) {
-        field.value = draft;
-        field.focus();
-        if (caret !== null) field.setSelectionRange(caret, caret);
-      }
-    }
   }
   async function readPaper(next) {
     const filename = next.name || "paper.txt";
@@ -4730,13 +4942,31 @@ ${JSON.stringify(report)}`),
   async function lookup() {
     if (!link.trim() || busy) return;
     busy = true;
+    hideResult = true;
+    textStatus = "";
+    pendingPaper = null;
     error = "";
     status = "Looking up that publication\u2026";
     paint();
     try {
       publication = await resolvePublication(link.trim(), (url, init) => fetch(url, init));
-      status = "Check the title and authors, then click Review my paper.";
-      error = "";
+      status = "Reading the full text\u2026";
+      paint();
+      const paper = await paperFromPublication(publication);
+      pendingPaper = paper;
+      const recordId = publication.source ? paperTextRecordId(publication.source) : "";
+      const page = recordId ? await choosePaperTextPage(recordId, async (url) => {
+        const response = await fetch(url);
+        return { status: response.status, body: await response.text() };
+      }) : null;
+      const pageLine = page ? fullTextPanelLine(page.body) : "";
+      const assessed = assessPaperBody(paper.text);
+      const localLine = paper.filename === "abstract.txt" ? `Abstract only (${paper.text.length.toLocaleString("en-US")} chars)` : assessed.refuse && (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") ? assessed.message : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`;
+      const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0;
+      const warning = page ? serverShorterWarning(serverChars, paper.text.length) : "";
+      textStatus = [pageLine || localLine, warning].filter(Boolean).join(" ");
+      status = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : "Check the title, authors, and full-text line, then click Review my paper.";
+      error = textStatus.startsWith(THIN_BODY_MESSAGE) ? textStatus : "";
     } catch (caught) {
       publication = null;
       error = caught instanceof Error ? caught.message : "That link could not be read.";
@@ -4807,10 +5037,15 @@ ${JSON.stringify(report)}`),
     stepLog = rememberStep("Review", "reading");
     paint();
     try {
-      const paper = file ? await readPaper(file) : await paperFromPublication(publication);
+      const paper = file ? await readPaper(file) : pendingPaper?.text ? pendingPaper : await paperFromPublication(publication);
       if (!paper.text.trim()) {
         throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.");
       }
+      if (/\.pdf$/i.test(paper.filename) || paper.filename === "article.txt") {
+        const assessed = assessPaperBody(paper.text);
+        if (assessed.refuse) throw new Error(assessed.message);
+      }
+      if (textStatus.startsWith(THIN_BODY_MESSAGE)) throw new Error(textStatus);
       pendingPaper = paper;
       requestId = uid("web");
       const packet = packetForLocalPaper({
@@ -4820,7 +5055,8 @@ ${JSON.stringify(report)}`),
         criterionProfile: profileId,
         filename: paper.filename,
         text: paper.text,
-        source: publication?.source ?? (publication ? { ...localPaperRecord(paper.filename), doi: publication.doi || "local-file", title: publication.title, creators: publication.authors.map((name) => ({ name })), htmlUrl: publication.url, description: publication.abstractText || "" } : null)
+        source: publication?.source ?? (publication ? { ...localPaperRecord(paper.filename), doi: publication.doi || "local-file", title: publication.title, creators: publication.authors.map((name) => ({ name })), htmlUrl: publication.url, description: publication.abstractText || "" } : null),
+        localExtractChars: paper.text.length
       });
       status = paper.note ? `${paper.note} Opening ${provider.label}. Stay on that tab.` : `Opening ${provider.label}. Stay on that tab.`;
       paint();
@@ -4857,10 +5093,10 @@ ${JSON.stringify(report)}`),
       return;
     }
     if (message.type === "air-web-chat-result") {
-      void finish(message.text ?? "", message.defendedText ?? null, message.transcript ?? [], Boolean(message.stopped), message.chatModel, message.notice);
+      void finish(message.text ?? "", message.defendedText ?? null, message.transcript ?? [], Boolean(message.stopped), message.chatModel, message.notice, message);
     }
   });
-  async function finish(raw, defendedRaw, transcript, stopped, chatModel, notice) {
+  async function finish(raw, defendedRaw, transcript, stopped, chatModel, notice, receipt) {
     const criteria = readingCriteria(officialCriteria, profileId, false);
     const accepted = acceptWebChatResult(raw, criteria);
     if (!accepted.ok) {
@@ -4881,8 +5117,14 @@ ${JSON.stringify(report)}`),
       text: pendingPaper?.text
     });
     stored.defenceTranscript = transcript;
-    const analysis = reviewAnalysis(raw).slice(0, 12e3);
+    const analysis = analysisToStore(raw, accepted.report.summary);
     if (analysis) stored.analysis = analysis;
+    if (receipt?.textSha256) stored.textSha256 = receipt.textSha256;
+    if (typeof receipt?.textChars === "number") stored.textChars = receipt.textChars;
+    if (typeof receipt?.textExtracted === "number") stored.textExtracted = receipt.textExtracted;
+    if (typeof receipt?.textParts === "number") stored.textParts = receipt.textParts;
+    if (typeof receipt?.textPartsAcked === "number") stored.textPartsAcked = receipt.textPartsAcked;
+    if (receipt?.abstractOnly || (notice ?? "").startsWith("Abstract only")) stored.abstractOnly = true;
     const defenceAnalysis = defendedRaw ? reviewAnalysis(defendedRaw).slice(0, 12e3) : "";
     if (defenceAnalysis) stored.defenceAnalysis = defenceAnalysis;
     if (defended?.ok) {
@@ -4897,6 +5139,7 @@ ${JSON.stringify(report)}`),
       notice = [notice, THIN_EXTRACT_WARNING].filter(Boolean).join(" ");
     }
     if (notice?.trim()) stored.sourceNote = notice.trim();
+    hideResult = false;
     reviews = appendResult(reviews, stored);
     await storageSet(RESULT_STORAGE_KEY, reviews);
     const rounds = defenceRoundCounts(transcript);
@@ -4967,7 +5210,7 @@ ${JSON.stringify(report)}`),
           } else if (response.duplicate) {
             sendState[review.id] = "duplicate";
             publishedKeys[publishedResultKey(review)] = "duplicate";
-            const message = [publishedStatus(review.title, built.submission, true), globalGoalsSendNote(built.submission.scores)].filter(Boolean).join(" \xB7 ");
+            const message = [alreadyOnBoardMessage(review.title, response.existingScore ?? null, response.existingAt ?? null), globalGoalsSendNote(built.submission.scores)].filter(Boolean).join(" \xB7 ");
             sendNotes[review.id] = message;
             notes.push(message);
           } else {

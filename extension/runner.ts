@@ -111,13 +111,21 @@ chrome.runtime.onMessage.addListener((message: { type?: string; requestId?: stri
     )
     const rounds = Math.min(3, Math.max(0, Math.round(Number(message.defenceRounds) || 0)))
     const notice = result.notice
+    const receipt = {
+      textSha256: result.textSha256,
+      textChars: result.textChars,
+      textExtracted: result.textExtracted,
+      textParts: result.textParts,
+      textPartsAcked: result.textPartsAcked,
+      abstractOnly: result.abstractOnly,
+    }
     if (!rounds) {
-      report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, chatModel: observedModel(), notice })
+      report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, chatModel: observedModel(), notice, ...receipt })
       return
     }
     const accepted = acceptWebChatResult(settled.text, criteria)
     if (!accepted.ok) {
-      report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, defendedText: null, transcript: [], stopped: false, chatModel: observedModel(), notice })
+      report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, defendedText: null, transcript: [], stopped: false, chatModel: observedModel(), notice, ...receipt })
       return
     }
     const linked = result.route === "link"
@@ -161,6 +169,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; requestId?: stri
         stopped: defence.stopped,
         chatModel: observedModel(),
         notice,
+        ...receipt,
       })
     } catch (error) {
       const reason = error instanceof Error ? error.message : "The defence stopped early."
@@ -169,6 +178,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; requestId?: stri
         requestId: message.requestId,
         ok: true,
         text: settled.text,
+        ...receipt,
         notice: [notice, defenceFailureNotice(reason)].filter(Boolean).join(" "),
         message: reason,
         chatModel: observedModel(),

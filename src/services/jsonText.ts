@@ -664,6 +664,17 @@ export function stripLeadingPartAcks(text: string): string {
   return rest
 }
 
+/** Prose to store with the score. A JSON-only reply keeps the summary so the board is not blank. */
+export function analysisToStore(raw: string, summary: string): string {
+  const prose = reviewAnalysis(raw).trim()
+  if (prose.length >= 40) return prose.slice(0, 12_000)
+  const embedded = raw.match(/"analysis"\s*:\s*"((?:\\.|[^"\\])*)"/)
+  const fromSheet = embedded?.[1]?.replace(/\\n/g, "\n").replace(/\\"/g, '"').trim() ?? ""
+  if (fromSheet.length >= 40) return fromSheet.slice(0, 12_000)
+  if (prose) return prose.slice(0, 12_000)
+  return summary.trim().slice(0, 12_000)
+}
+
 /** Keep prose that sat outside the score sheet when a repair returns only JSON. */
 export function retainProse(sheet: string, ...sources: string[]): string {
   if (reviewAnalysis(sheet).length >= 40) return sheet

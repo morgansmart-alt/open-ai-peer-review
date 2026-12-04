@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { fitPaperText, GROK_X_MESSAGE_CHARS, omissionNote, packTextPage, paperDeliveryPlan, paperPartMessage, paperParts } from "./paperFit.ts"
+import { fitPaperText, GROK_X_MESSAGE_CHARS, messagePartSize, omissionNote, packTextPage, paperDeliveryPlan, paperPartMessage, paperParts, plannedPartCount } from "./paperFit.ts"
 import { linkReadingPrompt } from "./paperText.ts"
 import { thinExtract } from "./standalone.ts"
 
@@ -46,10 +46,11 @@ describe("long paper text", () => {
       oneMessage: GROK_X_MESSAGE_CHARS,
       prompt: linkReadingPrompt,
     })
-    expect(trimmed.texts[0]).toContain("Do not penalise")
     expect(trimmed.texts.some((text) => text.includes("The measured yield is 1.8 litres."))).toBe(true)
-    expect(trimmed.texts.join("\n")).not.toContain("Smith 2019.")
-    expect(trimmed.notice).toContain("capped")
+    expect(trimmed.texts.join("\n")).toContain("Smith 2019.")
+    expect(trimmed.sent).toBe(heavy.length)
+    expect(trimmed.parts).toBe(plannedPartCount(heavy.length, messagePartSize(GROK_X_MESSAGE_CHARS)))
+    expect(trimmed.notice).toContain("sent ")
     const long = `2.3 Results\nThe measured yield is 1.8 litres.\n${"Finding ".repeat(5000)}`
     const split = paperDeliveryPlan({
       url: "https://example.test/paper-text?id=1",
@@ -63,7 +64,26 @@ describe("long paper text", () => {
     expect(split.texts[0]).toContain("Reply only: OK")
     expect(split.texts.some((text) => text.includes("The measured yield is 1.8 litres."))).toBe(true)
     expect(split.texts.at(-1)).toContain("sent in the messages above")
-    expect(split.notice).not.toContain("capped")
+    expect(split.notice).toBe(`sent ${long.length.toLocaleString("en-US")} of ${long.length.toLocaleString("en-US")} chars, 0/${split.parts} parts`)
+    expect(split.parts).toBe(plannedPartCount(long.length, messagePartSize(20_000)))
+    expect(split.parts).toBeGreaterThan(1)
+    const sentence = "The global carbon budget reports fossil emissions and the land sink. "
+    const carbon = sentence.repeat(Math.ceil(429_104 / sentence.length))
+    const grokPart = messagePartSize(48_000)
+    const carbonPlan = paperDeliveryPlan({
+      url: "https://example.test/paper-text?id=1",
+      instructions: "Score the paper.",
+      paper: carbon,
+      sourceChars: carbon.length,
+      oneMessage: 48_000,
+      prompt: linkReadingPrompt,
+    })
+    expect(carbon.length).toBeGreaterThan(429_000)
+    expect(carbonPlan.parts).toBe(plannedPartCount(carbon.length, grokPart))
+    expect(carbonPlan.parts).toBeGreaterThan(3)
+    expect(carbonPlan.sent).toBe(carbon.length)
+    expect(carbonPlan.partChars.reduce((sum, count) => sum + count, 0)).toBe(carbon.length)
+    expect(carbonPlan.texts.filter((text) => text.includes("Reply only: OK"))).toHaveLength(carbonPlan.parts)
     expect(GROK_X_MESSAGE_CHARS).toBe(80_000)
     expect(GROK_X_MESSAGE_CHARS).toBeLessThan(100_000)
     expect(thinExtract("axis kWh label ".repeat(20), 8)).toBe(true)

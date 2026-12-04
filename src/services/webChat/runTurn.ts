@@ -1,12 +1,14 @@
 import type { ProviderAdapter } from "../../../extension/adapters/index.ts"
 import { planDelivery, type DeliveryStep } from "./deliver.ts"
+import { sha256Hex } from "../hash.ts"
+import { assessPaperBody, deliveryComplete, deliveryLine, serverShorterWarning, THIN_BODY_MESSAGE, verifiedPaperChars } from "./paperBody.ts"
 import { FETCHED_TEXT_MISMATCH, shouldUseFetchedText } from "./publication.ts"
-import { GROK_X_MESSAGE_CHARS, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan } from "./paperFit.ts"
+import { GROK_X_MESSAGE_CHARS, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, type PaperDelivery } from "./paperFit.ts"
 import {
   choosePaperTextPage,
   couldNotReadPaper,
-  fullTextIncludedLine,
   fullTextPanelLine,
+  isAbstractOnlyPage,
   linkReadingPrompt,
   paperForReviewer,
   recordIdFromPaperTextUrl,
@@ -79,8 +81,17 @@ export interface TurnHooks {
   keepAwake?(): Promise<void> | void
 }
 
+export interface TextReceipt {
+  textSha256: string
+  textChars: number
+  textExtracted: number
+  textParts: number
+  textPartsAcked: number
+  abstractOnly: boolean
+}
+
 export type TurnResult =
-  | { ok: true; text: string; steps: number; route: "link" | "paste"; notice?: string }
+  | ({ ok: true; text: string; steps: number; route: "link" | "paste"; notice?: string } & Partial<TextReceipt>)
   | { ok: false; code: string; message: string }
 
 class TurnError extends Error {
@@ -447,7 +458,13 @@ async function loadedPage(
   try {
     const loaded = await load(url)
     if (!textPageHasPaper(loaded.status, loaded.body)) return null
-    return { url, body: loaded.body, total: loaded.total ?? loaded.body.length, unavailable: fullTextPanelLine(loaded.body) === "Full text unavailable" }
+    const line = fullTextPanelLine(loaded.body)
+    return {
+      url,
+      body: loaded.body,
+      total: loaded.total ?? loaded.body.length,
+      unavailable: isAbstractOnlyPage(loaded.body) || line === "Full text unavailable" || line.startsWith(THIN_BODY_MESSAGE),
+    }
   } catch {
     return null
   }
@@ -465,7 +482,6 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     let notice: string | undefined
     let fullTextMissing = false
     let fetchedPaper = ""
-    let sourceChars = 0
     if (activePacket.textUrl) {
       const id = recordIdFromPaperTextUrl(activePacket.textUrl)
       const load = hooks.loadTextPage ?? ((url: string) => fetch(url).then(async (response) => ({ status: response.status, body: await response.text() })))
@@ -490,7 +506,6 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
         if (title && !shouldUseFetchedText(page.body, title, author)) {
           fullTextMissing = true
           fetchedPaper = ""
-          sourceChars = 0
           notice = FETCHED_TEXT_MISMATCH
           const { textUrl: droppedUrl, ...withoutPage } = activePacket
           void droppedUrl
@@ -498,16 +513,25 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           hooks.onProgress?.(FETCHED_TEXT_MISMATCH)
         } else {
           fetchedPaper = page.body
-          sourceChars = page.total
         }
       }
     }
-    let noticeSent = 0
+    const localPdf = activePacket.files.find((file) => /\.pdf$/i.test(file.filename))
+    if (!fetchedPaper && localPdf && localPdf.text.replace(/\s+/g, "").length >= 80) {
+      const assessed = assessPaperBody(localPdf.text)
+      if (assessed.refuse) return { ok: false, code: "thin-text", message: assessed.message }
+    }
+    let paperPlan: PaperDelivery | null = null
+    let paperText = ""
+    let charsSent = 0
+    let partsAcked = 0
+    let lastChunk = ""
     const reportSent = (info: { label: string; actual: string; pending: string; chunk: string }) => {
-      if (!fetchedPaper || fullTextMissing || info.chunk.length >= info.pending.length) return
-      const sent = Math.max(0, noticeSent - (info.pending.length - info.chunk.length))
-      noticeSent = sent
-      notice = fullTextIncludedLine(sourceChars, sent, sent < sourceChars)
+      lastChunk = info.chunk
+      if (!paperPlan || !paperText) return
+      const sent = verifiedPaperChars(info.chunk, paperText)
+      const acked = paperPlan.parts <= 1 && sent >= paperPlan.extracted ? 1 : partsAcked
+      notice = deliveryLine(sent, paperPlan.extracted, acked, paperPlan.parts)
       hooks.onProgress?.(notice)
     }
     const sendingHooks = { ...hooks, onVerified: reportSent }
@@ -515,24 +539,28 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     if (planned.warning) hooks.onProgress?.(planned.warning)
     let steps = planned.steps
     if (fetchedPaper && activePacket.textUrl) {
-      if (fullTextMissing) {
-        notice = "Full text unavailable"
+      const panelLine = fullTextPanelLine(fetchedPaper)
+      if (panelLine.startsWith(THIN_BODY_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine }
+      if (fullTextMissing || isAbstractOnlyPage(fetchedPaper)) {
+        notice = panelLine.startsWith("Abstract only") ? panelLine : "Full text unavailable"
         hooks.onProgress?.(notice)
         steps = steps.map((step) => (step.link ? { ...step, text: withFullTextUnavailable(linkReadingPrompt(activePacket.textUrl ?? "", activePacket.instructions)) } : step))
       } else {
-        const oneMessage = provider.id === "grok-x" ? GROK_X_MESSAGE_CHARS : provider.pasteLimit
-        const plannedPaper = paperDeliveryPlan({
+        const oneMessage = provider.id === "grok-x" ? Math.min(provider.pasteLimit, GROK_X_MESSAGE_CHARS) : provider.pasteLimit
+        const reviewed = paperForReviewer(fetchedPaper)
+        paperText = reviewed
+        paperPlan = paperDeliveryPlan({
           url: activePacket.textUrl,
           instructions: activePacket.instructions,
-          paper: paperForReviewer(fetchedPaper),
-          sourceChars,
+          paper: reviewed,
+          sourceChars: reviewed.length,
           oneMessage,
           prompt: linkReadingPrompt,
         })
-        noticeSent = plannedPaper.sent
-        notice = plannedPaper.notice
+        const shorter = activePacket.localExtractChars ? serverShorterWarning(reviewed.length, activePacket.localExtractChars) : ""
+        notice = [paperPlan.notice, shorter].filter(Boolean).join(" ")
         hooks.onProgress?.(notice)
-        const texts = plannedPaper.texts
+        const texts = paperPlan.texts
         steps = texts.map((text, index) => ({
           kind: "paste" as const,
           text,
@@ -542,6 +570,12 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           final: index === texts.length - 1,
           link: index === texts.length - 1,
         }))
+      }
+    } else if (!activePacket.textUrl) {
+      const pasted = activePacket.files.map((file) => file.text).join("\n\n")
+      if (pasted.trim()) {
+        notice = deliveryLine(pasted.length, pasted.length, 0, 1)
+        hooks.onProgress?.(notice)
       }
     }
     let fellBack = false
@@ -569,13 +603,61 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           const { textUrl: dropped, ...rest } = activePacket
           void dropped
           activePacket = rest
+          paperPlan = null
+          paperText = ""
           planned = planDelivery(activePacket, providerForPlan)
           steps = planned.steps
           if (planned.warning) hooks.onProgress?.(planned.warning)
           index = -1
           continue
         }
-        if (step.final) return { ok: true, text: reply, steps: steps.length, route, ...(notice ? { notice } : {}) }
+        if (paperPart && !isPartAck(reply)) {
+          throw new TurnError("timeout", `Paper part ${step.index} was not acknowledged.`)
+        }
+        if (paperPart && paperPlan) {
+          const partChars = paperPlan.partChars[partsAcked] ?? 0
+          partsAcked += 1
+          charsSent += partChars
+          notice = [deliveryLine(charsSent, paperPlan.extracted, partsAcked, paperPlan.parts), notice?.includes("shorter than the PDF") ? notice.slice(notice.indexOf("The paper-text copy")) : ""].filter(Boolean).join(" ")
+          hooks.onProgress?.(notice)
+        }
+        if (step.final) {
+          if (paperPlan && paperPlan.parts <= 1 && partsAcked === 0) {
+            charsSent = lastChunk ? verifiedPaperChars(lastChunk, paperText) : paperPlan.sent
+            partsAcked = charsSent >= paperPlan.extracted ? 1 : 0
+            notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, 1)
+          }
+          if (!paperPlan && charsSent === 0) {
+            const pasted = activePacket.files.map((file) => file.text).join("\n\n")
+            if (pasted.trim()) {
+              charsSent = lastChunk ? verifiedPaperChars(lastChunk, pasted) : pasted.length
+              if (charsSent === 0) charsSent = pasted.length
+              partsAcked = charsSent >= pasted.length ? 1 : 0
+              const line = deliveryLine(charsSent, pasted.length, partsAcked, 1)
+              notice = !notice || notice.startsWith("sent ") ? line : `${notice} ${line}`
+            }
+          }
+          const extracted = paperPlan?.extracted ?? charsSent
+          const parts = paperPlan?.parts ?? (charsSent > 0 ? 1 : 0)
+          const sentText = paperPlan ? paperForReviewer(fetchedPaper) : activePacket.files.map((file) => file.text).join("\n\n")
+          const abstractOnly = Boolean(notice?.startsWith("Abstract only") || notice?.includes("Abstract only"))
+          if (paperPlan && !deliveryComplete(charsSent, extracted, partsAcked, parts)) {
+            return { ok: false, code: "partial-text", message: `${deliveryLine(charsSent, extracted, partsAcked, parts)}. The paper was not sent in full, so this review was not kept.` }
+          }
+          return {
+            ok: true,
+            text: reply,
+            steps: steps.length,
+            route,
+            ...(notice ? { notice } : {}),
+            textSha256: sentText ? await sha256Hex(sentText) : "",
+            textChars: charsSent,
+            textExtracted: extracted,
+            textParts: parts,
+            textPartsAcked: partsAcked,
+            abstractOnly,
+          }
+        }
       } catch (error) {
         if (paperPart && !partRetry && error instanceof TurnError && (error.code === "timeout" || error.code === "send-timeout")) {
           partRetry = true

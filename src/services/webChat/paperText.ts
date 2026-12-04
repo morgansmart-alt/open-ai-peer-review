@@ -1,5 +1,6 @@
 import { CAREFUL_REVIEW_ENDING } from "../prompts.ts"
 import { isOpenFiles, stripHtml, type ZenodoRecord } from "../zenodo.ts"
+import { abstractOnlyLine, assessPaperBody } from "./paperBody.ts"
 
 /** The phrase a metadata-only page and the reviewer prompt share. */
 export const FULL_TEXT_UNAVAILABLE = "Full text unavailable"
@@ -78,7 +79,7 @@ export async function choosePaperTextPage(
   found.sort((left, right) => paperPageRank(right) - paperPageRank(left))
   const best = found[0]
   if (!best) return null
-  const unavailable = fullTextPanelLine(best.body) === "Full text unavailable"
+  const unavailable = isAbstractOnlyPage(best.body) || fullTextPanelLine(best.body) === "Full text unavailable"
   return { url: best.url, body: best.body, total: best.total, unavailable }
 }
 
@@ -190,14 +191,38 @@ export function pdfBodyChars(page: string): number {
   return count
 }
 
-/** The panel line before the message box is read back. The sent line replaces it. */
+function fileSections(body: string, pdfOnly: boolean): string[] {
+  const chunks: string[] = []
+  for (const chunk of body.split(/\n(?=## )/)) {
+    const heading = chunk.trimStart().match(/^##\s+(.+)$/m)?.[1]?.trim() ?? ""
+    if (!heading) continue
+    if (pdfOnly && !/\.pdf\b/i.test(heading)) continue
+    chunks.push(chunk.replace(/^##\s+.+\n?/, "").trim())
+  }
+  return chunks.filter(Boolean)
+}
+
+/** True when the page is record metadata or an abstract, not a file extract. */
+export function isAbstractOnlyPage(body: string): boolean {
+  if (fileSections(body, false).length > 0 && !pageSaysFilesClosed(body)) return false
+  return pageSaysFilesClosed(body) || pageSaysFullTextUnavailable(body)
+}
+
+/** The panel line before the message box is read back. A metadata page is never called full text. */
 export function fullTextPanelLine(body: string): string {
   const pdf = pdfBodyChars(body)
-  const closed = pageSaysFilesClosed(body) || pageSaysFullTextUnavailable(body)
-  if (pdf > 0 && !pageSaysFilesClosed(body)) return `Full text included (${pdf.toLocaleString("en-US")} chars from PDF)`
-  if (closed) return "Full text unavailable"
-  const chars = body.trim().length
-  if (chars >= 80) return `Full text included (${chars.toLocaleString("en-US")} chars)`
+  if (pdf > 0 && !pageSaysFilesClosed(body)) {
+    const assessed = assessPaperBody(fileSections(body, true).join("\n\n"))
+    if (assessed.refuse) return assessed.message
+    return `Full text included (${pdf.toLocaleString("en-US")} chars from PDF)`
+  }
+  const files = fileSections(body, false).join("\n\n")
+  if (files && !pageSaysFilesClosed(body)) {
+    const assessed = assessPaperBody(files)
+    if (assessed.refuse) return assessed.message
+    return `Full text included (${files.length.toLocaleString("en-US")} chars)`
+  }
+  if (isAbstractOnlyPage(body) || body.trim().length >= 80) return abstractOnlyLine(body.trim().length)
   return "Full text unavailable"
 }
 
@@ -276,12 +301,14 @@ export function couldNotReadPaper(reply: string): boolean {
 
 export const TEXT_PAGE_NOTE = "text page unreachable, model used other sources"
 
+const PAPER_PAGE_MARKER = /Zenodo record:|Version DOI:|Open Research Europe|10\.12688\/openreseurope|open-research-europe\.ec\.europa\.eu/i
+
 /** A fetched page is usable only when the host returns 200 and the paper text is in the body. */
 export function textPageHasPaper(status: number, body: string): boolean {
   if (status !== 200) return false
-  if (/<div id=["']root["']>\s*<\/div>/.test(body) && !/Zenodo record:/.test(body)) return false
+  if (/<div id=["']root["']>\s*<\/div>/.test(body) && !PAPER_PAGE_MARKER.test(body)) return false
   const text = body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
-  if (!/Zenodo record:|Version DOI:/.test(text)) return false
+  if (!PAPER_PAGE_MARKER.test(text)) return false
   return text.length >= 80
 }
 

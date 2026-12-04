@@ -51,6 +51,8 @@ export interface WebChatPacket {
   /** Used to reject a fetched file that is a different paper. */
   paperTitle?: string
   paperAuthor?: string
+  /** Characters extracted from the PDF in this browser, when a paper-text page is also used. */
+  localExtractChars?: number
 }
 
 /** Eight million characters is a guard against a runaway file, not a model context window. */
@@ -97,6 +99,7 @@ export function validatePacket(input: unknown): { ok: true; packet: WebChatPacke
       ...(typeof packet.textUrl === "string" && packet.textUrl.trim() ? { textUrl: packet.textUrl.trim() } : {}),
       ...(typeof packet.paperTitle === "string" && packet.paperTitle.trim() ? { paperTitle: packet.paperTitle.trim() } : {}),
       ...(typeof packet.paperAuthor === "string" && packet.paperAuthor.trim() ? { paperAuthor: packet.paperAuthor.trim() } : {}),
+      ...(typeof packet.localExtractChars === "number" && packet.localExtractChars > 0 ? { localExtractChars: packet.localExtractChars } : {}),
     },
   }
 }

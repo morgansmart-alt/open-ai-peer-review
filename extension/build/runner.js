@@ -3257,6 +3257,83 @@ ${sheet}`;
     return original;
   }
 
+  // src/services/webChat/paperBody.ts
+  var MIN_BODY_CHARS = 5e3;
+  var MIN_PROSE_RATIO = 0.35;
+  var MIN_PAGES_WITH_TEXT = 0.4;
+  var SERVER_SHORT_RATIO = 0.7;
+  var THIN_BODY_MESSAGE = "Extracted text is too thin to be the paper body. AIR will not send it to the chat.";
+  var ABSTRACT_ONLY_LABEL = "Abstract only";
+  function proseLine(line) {
+    const trimmed = line.trim();
+    if (trimmed.length < 40) return false;
+    const words = trimmed.split(/\s+/).filter((word) => /[A-Za-z]{2,}/.test(word));
+    return words.length >= 8;
+  }
+  function assessPaperBody(text, pages, kind = "body") {
+    const chars = text.replace(/\s+/g, "").length;
+    const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+    const prose = lines.filter((line) => proseLine(line)).length;
+    const proseRatio = lines.length === 0 ? 0 : prose / lines.length;
+    const pagesWithTextRatio = pages && pages.total > 0 ? pages.withText / pages.total : null;
+    const short = chars < MIN_BODY_CHARS;
+    const labels = lines.length >= 4 && proseRatio < MIN_PROSE_RATIO;
+    const sparsePages = pagesWithTextRatio !== null && (pages?.total ?? 0) >= 2 && pagesWithTextRatio < MIN_PAGES_WITH_TEXT;
+    if (kind === "abstract") {
+      return {
+        chars,
+        proseRatio,
+        pagesWithTextRatio,
+        refuse: false,
+        abstractOnly: true,
+        message: abstractOnlyLine(chars)
+      };
+    }
+    const refuse = short || labels || sparsePages;
+    const detail = [
+      `${chars.toLocaleString("en-US")} characters`,
+      `${Math.round(proseRatio * 100)}% prose lines`,
+      pagesWithTextRatio === null ? "" : `text on ${pages?.withText ?? 0} of ${pages?.total ?? 0} pages`
+    ].filter(Boolean).join(", ");
+    return {
+      chars,
+      proseRatio,
+      pagesWithTextRatio,
+      refuse,
+      abstractOnly: false,
+      message: refuse ? `${THIN_BODY_MESSAGE} (${detail}). A figure or scanned PDF needs a text file of the paper.` : ""
+    };
+  }
+  function abstractOnlyLine(chars) {
+    return `${ABSTRACT_ONLY_LABEL} (${chars.toLocaleString("en-US")} chars)`;
+  }
+  function deliveryLine(sent, extracted, acked, parts) {
+    return `sent ${sent.toLocaleString("en-US")} of ${extracted.toLocaleString("en-US")} chars, ${acked}/${parts} parts`;
+  }
+  function verifiedPaperChars(chunk, paper) {
+    if (!paper || !chunk) return 0;
+    if (chunk.includes(paper)) return paper.length;
+    let low = 0;
+    let high = paper.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (chunk.includes(paper.slice(0, mid))) low = mid;
+      else high = mid - 1;
+    }
+    if (low > 0) return low;
+    const body = chunk.split("\n\n").pop() ?? "";
+    if (body && paper.includes(body)) return body.length;
+    return 0;
+  }
+  function deliveryComplete(sent, extracted, acked, parts) {
+    return extracted > 0 && sent >= extracted && parts > 0 && acked >= parts;
+  }
+  function serverShorterWarning(serverChars, localChars) {
+    if (localChars <= 0 || serverChars <= 0) return "";
+    if (serverChars >= localChars * SERVER_SHORT_RATIO) return "";
+    return `The paper-text copy is shorter than the PDF opened here (${serverChars.toLocaleString("en-US")} vs ${localChars.toLocaleString("en-US")} characters).`;
+  }
+
   // src/services/webChat/paperText.ts
   var FULL_TEXT_UNAVAILABLE = "Full text unavailable";
   var PAPER_TEXT_ORIGIN = "https://morgansmart-alt.github.io/open-ai-peer-review";
@@ -3304,7 +3381,7 @@ ${sheet}`;
     found.sort((left, right) => paperPageRank(right) - paperPageRank(left));
     const best = found[0];
     if (!best) return null;
-    const unavailable = fullTextPanelLine(best.body) === "Full text unavailable";
+    const unavailable = isAbstractOnlyPage(best.body) || fullTextPanelLine(best.body) === "Full text unavailable";
     return { url: best.url, body: best.body, total: best.total, unavailable };
   }
   var FULL_TEXT_PANEL_NOTE = "Full text unavailable";
@@ -3324,19 +3401,35 @@ ${sheet}`;
     }
     return count;
   }
+  function fileSections(body, pdfOnly) {
+    const chunks = [];
+    for (const chunk of body.split(/\n(?=## )/)) {
+      const heading = chunk.trimStart().match(/^##\s+(.+)$/m)?.[1]?.trim() ?? "";
+      if (!heading) continue;
+      if (pdfOnly && !/\.pdf\b/i.test(heading)) continue;
+      chunks.push(chunk.replace(/^##\s+.+\n?/, "").trim());
+    }
+    return chunks.filter(Boolean);
+  }
+  function isAbstractOnlyPage(body) {
+    if (fileSections(body, false).length > 0 && !pageSaysFilesClosed(body)) return false;
+    return pageSaysFilesClosed(body) || pageSaysFullTextUnavailable(body);
+  }
   function fullTextPanelLine(body) {
     const pdf = pdfBodyChars(body);
-    const closed = pageSaysFilesClosed(body) || pageSaysFullTextUnavailable(body);
-    if (pdf > 0 && !pageSaysFilesClosed(body)) return `Full text included (${pdf.toLocaleString("en-US")} chars from PDF)`;
-    if (closed) return "Full text unavailable";
-    const chars = body.trim().length;
-    if (chars >= 80) return `Full text included (${chars.toLocaleString("en-US")} chars)`;
+    if (pdf > 0 && !pageSaysFilesClosed(body)) {
+      const assessed = assessPaperBody(fileSections(body, true).join("\n\n"));
+      if (assessed.refuse) return assessed.message;
+      return `Full text included (${pdf.toLocaleString("en-US")} chars from PDF)`;
+    }
+    const files = fileSections(body, false).join("\n\n");
+    if (files && !pageSaysFilesClosed(body)) {
+      const assessed = assessPaperBody(files);
+      if (assessed.refuse) return assessed.message;
+      return `Full text included (${files.length.toLocaleString("en-US")} chars)`;
+    }
+    if (isAbstractOnlyPage(body) || body.trim().length >= 80) return abstractOnlyLine(body.trim().length);
     return "Full text unavailable";
-  }
-  function fullTextIncludedLine(sourceChars, sentNormalised, capped) {
-    const sent = sentNormalised.toLocaleString("en-US");
-    if (!capped) return `Full text included (${sourceChars.toLocaleString("en-US")} chars from PDF)`;
-    return `Full text included (${sent} of ${sourceChars.toLocaleString("en-US")} chars from PDF, capped)`;
   }
   function withFullTextUnavailable(prompt) {
     return `${FULL_TEXT_PANEL_NOTE}. The public page is record metadata, so this review must not treat it as the paper.
@@ -3386,11 +3479,12 @@ ${prompt}`;
     return ACCESS_FAILURE.test(reply);
   }
   var TEXT_PAGE_NOTE = "text page unreachable, model used other sources";
+  var PAPER_PAGE_MARKER = /Zenodo record:|Version DOI:|Open Research Europe|10\.12688\/openreseurope|open-research-europe\.ec\.europa\.eu/i;
   function textPageHasPaper(status, body) {
     if (status !== 200) return false;
-    if (/<div id=["']root["']>\s*<\/div>/.test(body) && !/Zenodo record:/.test(body)) return false;
+    if (/<div id=["']root["']>\s*<\/div>/.test(body) && !PAPER_PAGE_MARKER.test(body)) return false;
     const text = body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    if (!/Zenodo record:|Version DOI:/.test(text)) return false;
+    if (!PAPER_PAGE_MARKER.test(text)) return false;
     return text.length >= 80;
   }
   function missingContextText(reply) {
@@ -3612,6 +3706,22 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
     return notes.join(" ") || null;
   }
 
+  // src/services/hash.ts
+  function fnv(text) {
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, "0");
+  }
+  async function sha256Hex(text) {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return `fnv:${fnv(text)}`;
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   // src/services/webChat/pdfPaper.ts
   var PDF_BYTE_CAP = 25 * 1024 * 1024;
 
@@ -3643,117 +3753,53 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
   // src/services/webChat/paperFit.ts
   var GROK_X_MESSAGE_CHARS = 8e4;
   var PART_REPLY_TIMEOUT_MS = 9e4;
-  var PAPER_SEND_CAP = 12e4;
-  var SECTION_KIND = /^(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*\s+)?(references|bibliography|works cited|appendix|appendices|supplementary|supplement|results|discussion|conclusions?|abstract|introduction|methods?)\b/i;
-  function kindOf(title) {
-    const match = title.match(SECTION_KIND);
-    const word = (match?.[1] ?? "").toLowerCase();
-    if (word === "references" || word === "bibliography" || word === "works cited") return "references";
-    if (word === "appendix" || word === "appendices" || word === "supplementary" || word === "supplement") return "appendix";
-    if (word === "results") return "results";
-    if (word === "discussion") return "discussion";
-    if (word.startsWith("conclusion")) return "conclusion";
-    if (word === "abstract") return "abstract";
-    if (word === "introduction") return "introduction";
-    if (word.startsWith("method")) return "methods";
-    return "other";
-  }
-  function paperSections(paper) {
-    const lines = paper.split("\n");
-    const sections = [];
-    let title = "";
-    let kind = "other";
-    let buffer = [];
-    const flush = () => {
-      const text = buffer.join("\n").trim();
-      if (text || title) sections.push({ title: title || "Opening", kind, text: [title, text].filter(Boolean).join("\n") });
-    };
-    for (const line of lines) {
-      if (SECTION_KIND.test(line.trim()) && (buffer.length > 0 || title)) {
-        flush();
-        title = line.trim();
-        kind = kindOf(title);
-        buffer = [];
-        continue;
-      }
-      if (!title && !buffer.length && SECTION_KIND.test(line.trim())) {
-        title = line.trim();
-        kind = kindOf(title);
-        continue;
-      }
-      buffer.push(line);
-    }
-    flush();
-    return sections.filter((section) => section.text.trim());
-  }
-  function fitPaperText(paper, budget) {
-    const source = paper.length;
-    if (source <= budget) return { text: paper, sent: source, source, capped: false, omitted: [] };
-    const sections = paperSections(paper);
-    const omitted = [];
-    const kept = sections.filter((section) => {
-      if (section.kind === "references" || section.kind === "appendix") {
-        omitted.push(section.title);
-        return false;
-      }
-      return true;
-    });
-    const ordered = kept.length ? kept : sections;
-    let text = ordered.map((section) => section.text).join("\n\n");
-    if (text.length > budget) {
-      const late = ordered.filter((section) => section.kind === "results" || section.kind === "discussion" || section.kind === "conclusion");
-      const early = ordered.filter((section) => section.kind !== "results" && section.kind !== "discussion" && section.kind !== "conclusion");
-      const lateText = late.map((section) => section.text).join("\n\n");
-      const room = Math.max(0, budget - lateText.length - 2);
-      const earlyText = early.map((section) => section.text).join("\n\n");
-      const earlyKept = room <= 0 ? "" : earlyText.length <= room ? earlyText : `${earlyText.slice(0, room).trimEnd()}
-
-[AIR shortened the earlier sections to keep the results, discussion, and conclusions.]`;
-      if (room <= 0 && early.length) omitted.push(...early.map((section) => section.title));
-      text = [earlyKept, lateText.length > budget ? lateText.slice(lateText.length - budget) : lateText].filter(Boolean).join("\n\n");
-      if (text.length > budget) text = text.slice(text.length - budget);
-    }
-    return { text: text.trim(), sent: text.trim().length, source, capped: true, omitted };
+  function messagePartSize(oneMessage) {
+    return Math.max(4e3, oneMessage - 800);
   }
   function paperParts(text, partSize) {
-    if (text.length <= partSize) return [text];
+    const size = Math.max(1, partSize);
+    if (text.length <= size) return text ? [text] : [];
     const parts = [];
     let cursor = 0;
     while (cursor < text.length) {
-      let end = Math.min(text.length, cursor + partSize);
-      if (end < text.length) {
-        const paragraph = text.lastIndexOf("\n\n", end);
-        if (paragraph > cursor + partSize * 0.6) end = paragraph;
-      }
-      const piece = text.slice(cursor, end).trim();
-      if (piece) parts.push(piece);
+      const end = Math.min(text.length, cursor + size);
+      parts.push(text.slice(cursor, end));
       cursor = end;
     }
     return parts;
-  }
-  function omissionNote(omitted) {
-    if (!omitted.length) return "";
-    return `AIR did not send these sections: ${omitted.join("; ")}. Do not penalise the paper for a section AIR cut. Score only the text you were given.`;
   }
   function paperPartMessage(index, total, text) {
     return [`AIR PAPER PART ${index} of ${total}.`, "Reply only: OK", "", text].join("\n");
   }
   function paperDeliveryPlan(options) {
-    const fitted = fitPaperText(options.paper, PAPER_SEND_CAP);
-    const note2 = omissionNote(fitted.omitted);
-    const combined = fitted.text.length + options.instructions.length + 1500;
-    const parts = combined <= options.oneMessage ? [fitted.text] : paperParts(fitted.text, Math.max(4e3, options.oneMessage - 200));
-    const notice = fullTextIncludedLine(options.sourceChars, fitted.sent, fitted.sent < options.sourceChars);
-    if (parts.length === 1) {
-      return { texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", note2)], notice, sent: fitted.sent };
+    const paper = options.paper;
+    const extracted = paper.length;
+    const partSize = messagePartSize(options.oneMessage);
+    const parts = paper.length <= partSize ? paper ? [paper] : [] : paperParts(paper, partSize);
+    const sent = parts.reduce((sum, part) => sum + part.length, 0);
+    const combined = paper.length + options.instructions.length + 1500;
+    const acked = parts.length === 1 && sent >= extracted && extracted > 0 ? 1 : 0;
+    const notice = deliveryLine(sent, extracted, acked, parts.length);
+    if (parts.length <= 1 && combined <= options.oneMessage) {
+      return {
+        texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", "")],
+        notice,
+        sent,
+        parts: parts.length,
+        extracted,
+        partChars: parts.map((part) => part.length)
+      };
     }
     return {
       texts: [
         ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part)),
-        options.prompt(options.url, options.instructions, "", note2 || "The paper text was sent in the messages above.")
+        options.prompt(options.url, options.instructions, "", "The paper text was sent in the messages above.")
       ],
       notice,
-      sent: fitted.sent
+      sent,
+      parts: parts.length,
+      extracted,
+      partChars: parts.map((part) => part.length)
     };
   }
 
@@ -3789,8 +3835,24 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
   }
   var COMPOSER_HINTS = ["message grok", "ask", "what do you want to know", "message"];
   var SEND_WORDS = ["send", "submit", "grok", "ask"];
+  function domString(value) {
+    if (typeof value === "string") return value;
+    if (value && typeof value === "object" && "baseVal" in value && typeof value.baseVal === "string") {
+      return value.baseVal;
+    }
+    return "";
+  }
+  function elementId(node) {
+    try {
+      const attr = node.getAttribute("id");
+      if (typeof attr === "string" && attr) return attr;
+      return domString(node.id);
+    } catch {
+      return "";
+    }
+  }
   function ignoredElement(node) {
-    const id = (node.id || "").toLowerCase();
+    const id = elementId(node).toLowerCase();
     const className = classNameOf(node).toLowerCase();
     const tag = node.tagName.toLowerCase();
     const label = `${node.getAttribute("aria-label") ?? ""} ${node.getAttribute("title") ?? ""}`.toLowerCase();
@@ -3822,14 +3884,14 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
     return false;
   }
   function classNameOf(el) {
-    return typeof el.className === "string" ? el.className : "";
+    return domString(el.className);
   }
   function isComposerCandidate(el) {
     if (isIgnoredRegion(el) || isHiddenControl(el)) return false;
     const tag = el.tagName;
     if (tag === "TEXTAREA") return true;
     if (tag === "INPUT") {
-      const type = (el.type || "text").toLowerCase();
+      const type = (domString(el.type) || "text").toLowerCase();
       return type === "text" || type === "search";
     }
     if (el.getAttribute("contenteditable") === "true" || el.getAttribute("contenteditable") === "") return true;
@@ -3958,7 +4020,7 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
     }
     const candidates = nodes.filter((el) => {
       if (el.tagName === "INPUT") {
-        const type = (el.type || "").toLowerCase();
+        const type = domString(el.type).toLowerCase();
         if (type === "file" || type === "hidden" || type === "password" || type === "checkbox" || type === "radio") return false;
       }
       return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.getAttribute("contenteditable") != null || el.getAttribute("role") === "textbox";
@@ -4911,7 +4973,13 @@ ${code}
     try {
       const loaded = await load2(url);
       if (!textPageHasPaper(loaded.status, loaded.body)) return null;
-      return { url, body: loaded.body, total: loaded.total ?? loaded.body.length, unavailable: fullTextPanelLine(loaded.body) === "Full text unavailable" };
+      const line = fullTextPanelLine(loaded.body);
+      return {
+        url,
+        body: loaded.body,
+        total: loaded.total ?? loaded.body.length,
+        unavailable: isAbstractOnlyPage(loaded.body) || line === "Full text unavailable" || line.startsWith(THIN_BODY_MESSAGE)
+      };
     } catch {
       return null;
     }
@@ -4928,7 +4996,6 @@ ${code}
       let notice;
       let fullTextMissing = false;
       let fetchedPaper = "";
-      let sourceChars = 0;
       if (activePacket.textUrl) {
         const id = recordIdFromPaperTextUrl(activePacket.textUrl);
         const load2 = hooks.loadTextPage ?? ((url) => fetch(url).then(async (response) => ({ status: response.status, body: await response.text() })));
@@ -4951,7 +5018,6 @@ ${code}
           if (title && !shouldUseFetchedText(page.body, title, author)) {
             fullTextMissing = true;
             fetchedPaper = "";
-            sourceChars = 0;
             notice = FETCHED_TEXT_MISMATCH;
             const { textUrl: droppedUrl, ...withoutPage } = activePacket;
             void droppedUrl;
@@ -4959,16 +5025,25 @@ ${code}
             hooks.onProgress?.(FETCHED_TEXT_MISMATCH);
           } else {
             fetchedPaper = page.body;
-            sourceChars = page.total;
           }
         }
       }
-      let noticeSent = 0;
+      const localPdf = activePacket.files.find((file) => /\.pdf$/i.test(file.filename));
+      if (!fetchedPaper && localPdf && localPdf.text.replace(/\s+/g, "").length >= 80) {
+        const assessed = assessPaperBody(localPdf.text);
+        if (assessed.refuse) return { ok: false, code: "thin-text", message: assessed.message };
+      }
+      let paperPlan = null;
+      let paperText = "";
+      let charsSent = 0;
+      let partsAcked = 0;
+      let lastChunk = "";
       const reportSent = (info) => {
-        if (!fetchedPaper || fullTextMissing || info.chunk.length >= info.pending.length) return;
-        const sent = Math.max(0, noticeSent - (info.pending.length - info.chunk.length));
-        noticeSent = sent;
-        notice = fullTextIncludedLine(sourceChars, sent, sent < sourceChars);
+        lastChunk = info.chunk;
+        if (!paperPlan || !paperText) return;
+        const sent = verifiedPaperChars(info.chunk, paperText);
+        const acked = paperPlan.parts <= 1 && sent >= paperPlan.extracted ? 1 : partsAcked;
+        notice = deliveryLine(sent, paperPlan.extracted, acked, paperPlan.parts);
         hooks.onProgress?.(notice);
       };
       const sendingHooks = { ...hooks, onVerified: reportSent };
@@ -4976,24 +5051,28 @@ ${code}
       if (planned.warning) hooks.onProgress?.(planned.warning);
       let steps = planned.steps;
       if (fetchedPaper && activePacket.textUrl) {
-        if (fullTextMissing) {
-          notice = "Full text unavailable";
+        const panelLine = fullTextPanelLine(fetchedPaper);
+        if (panelLine.startsWith(THIN_BODY_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine };
+        if (fullTextMissing || isAbstractOnlyPage(fetchedPaper)) {
+          notice = panelLine.startsWith("Abstract only") ? panelLine : "Full text unavailable";
           hooks.onProgress?.(notice);
           steps = steps.map((step) => step.link ? { ...step, text: withFullTextUnavailable(linkReadingPrompt(activePacket.textUrl ?? "", activePacket.instructions)) } : step);
         } else {
-          const oneMessage = provider.id === "grok-x" ? GROK_X_MESSAGE_CHARS : provider.pasteLimit;
-          const plannedPaper = paperDeliveryPlan({
+          const oneMessage = provider.id === "grok-x" ? Math.min(provider.pasteLimit, GROK_X_MESSAGE_CHARS) : provider.pasteLimit;
+          const reviewed = paperForReviewer(fetchedPaper);
+          paperText = reviewed;
+          paperPlan = paperDeliveryPlan({
             url: activePacket.textUrl,
             instructions: activePacket.instructions,
-            paper: paperForReviewer(fetchedPaper),
-            sourceChars,
+            paper: reviewed,
+            sourceChars: reviewed.length,
             oneMessage,
             prompt: linkReadingPrompt
           });
-          noticeSent = plannedPaper.sent;
-          notice = plannedPaper.notice;
+          const shorter = activePacket.localExtractChars ? serverShorterWarning(reviewed.length, activePacket.localExtractChars) : "";
+          notice = [paperPlan.notice, shorter].filter(Boolean).join(" ");
           hooks.onProgress?.(notice);
-          const texts = plannedPaper.texts;
+          const texts = paperPlan.texts;
           steps = texts.map((text, index) => ({
             kind: "paste",
             text,
@@ -5003,6 +5082,12 @@ ${code}
             final: index === texts.length - 1,
             link: index === texts.length - 1
           }));
+        }
+      } else if (!activePacket.textUrl) {
+        const pasted = activePacket.files.map((file) => file.text).join("\n\n");
+        if (pasted.trim()) {
+          notice = deliveryLine(pasted.length, pasted.length, 0, 1);
+          hooks.onProgress?.(notice);
         }
       }
       let fellBack = false;
@@ -5028,13 +5113,61 @@ ${code}
             const { textUrl: dropped, ...rest } = activePacket;
             void dropped;
             activePacket = rest;
+            paperPlan = null;
+            paperText = "";
             planned = planDelivery(activePacket, providerForPlan);
             steps = planned.steps;
             if (planned.warning) hooks.onProgress?.(planned.warning);
             index = -1;
             continue;
           }
-          if (step.final) return { ok: true, text: reply, steps: steps.length, route, ...notice ? { notice } : {} };
+          if (paperPart2 && !isPartAck(reply)) {
+            throw new TurnError("timeout", `Paper part ${step.index} was not acknowledged.`);
+          }
+          if (paperPart2 && paperPlan) {
+            const partChars = paperPlan.partChars[partsAcked] ?? 0;
+            partsAcked += 1;
+            charsSent += partChars;
+            notice = [deliveryLine(charsSent, paperPlan.extracted, partsAcked, paperPlan.parts), notice?.includes("shorter than the PDF") ? notice.slice(notice.indexOf("The paper-text copy")) : ""].filter(Boolean).join(" ");
+            hooks.onProgress?.(notice);
+          }
+          if (step.final) {
+            if (paperPlan && paperPlan.parts <= 1 && partsAcked === 0) {
+              charsSent = lastChunk ? verifiedPaperChars(lastChunk, paperText) : paperPlan.sent;
+              partsAcked = charsSent >= paperPlan.extracted ? 1 : 0;
+              notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, 1);
+            }
+            if (!paperPlan && charsSent === 0) {
+              const pasted = activePacket.files.map((file) => file.text).join("\n\n");
+              if (pasted.trim()) {
+                charsSent = lastChunk ? verifiedPaperChars(lastChunk, pasted) : pasted.length;
+                if (charsSent === 0) charsSent = pasted.length;
+                partsAcked = charsSent >= pasted.length ? 1 : 0;
+                const line = deliveryLine(charsSent, pasted.length, partsAcked, 1);
+                notice = !notice || notice.startsWith("sent ") ? line : `${notice} ${line}`;
+              }
+            }
+            const extracted = paperPlan?.extracted ?? charsSent;
+            const parts = paperPlan?.parts ?? (charsSent > 0 ? 1 : 0);
+            const sentText = paperPlan ? paperForReviewer(fetchedPaper) : activePacket.files.map((file) => file.text).join("\n\n");
+            const abstractOnly = Boolean(notice?.startsWith("Abstract only") || notice?.includes("Abstract only"));
+            if (paperPlan && !deliveryComplete(charsSent, extracted, partsAcked, parts)) {
+              return { ok: false, code: "partial-text", message: `${deliveryLine(charsSent, extracted, partsAcked, parts)}. The paper was not sent in full, so this review was not kept.` };
+            }
+            return {
+              ok: true,
+              text: reply,
+              steps: steps.length,
+              route,
+              ...notice ? { notice } : {},
+              textSha256: sentText ? await sha256Hex(sentText) : "",
+              textChars: charsSent,
+              textExtracted: extracted,
+              textParts: parts,
+              textPartsAcked: partsAcked,
+              abstractOnly
+            };
+          }
         } catch (error) {
           if (paperPart2 && !partRetry && error instanceof TurnError && (error.code === "timeout" || error.code === "send-timeout")) {
             partRetry = true;
@@ -5219,13 +5352,21 @@ ${code}
       );
       const rounds = Math.min(3, Math.max(0, Math.round(Number(message.defenceRounds) || 0)));
       const notice = result.notice;
+      const receipt = {
+        textSha256: result.textSha256,
+        textChars: result.textChars,
+        textExtracted: result.textExtracted,
+        textParts: result.textParts,
+        textPartsAcked: result.textPartsAcked,
+        abstractOnly: result.abstractOnly
+      };
       if (!rounds) {
-        report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, chatModel: observedModel(), notice });
+        report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, chatModel: observedModel(), notice, ...receipt });
         return;
       }
       const accepted = acceptWebChatResult(settled.text, criteria);
       if (!accepted.ok) {
-        report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, defendedText: null, transcript: [], stopped: false, chatModel: observedModel(), notice });
+        report({ type: "air-web-chat-done", requestId: message.requestId, ok: true, text: settled.text, defendedText: null, transcript: [], stopped: false, chatModel: observedModel(), notice, ...receipt });
         return;
       }
       const linked = result.route === "link";
@@ -5267,7 +5408,8 @@ ${code}
           transcript: defence.transcript,
           stopped: defence.stopped,
           chatModel: observedModel(),
-          notice
+          notice,
+          ...receipt
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message : "The defence stopped early.";
@@ -5276,6 +5418,7 @@ ${code}
           requestId: message.requestId,
           ok: true,
           text: settled.text,
+          ...receipt,
           notice: [notice, defenceFailureNotice(reason)].filter(Boolean).join(" "),
           message: reason,
           chatModel: observedModel()

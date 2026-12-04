@@ -17,6 +17,12 @@ export interface ProviderEvent {
   stopped?: boolean
   chatModel?: string
   notice?: string
+  textSha256?: string
+  textChars?: number
+  textExtracted?: number
+  textParts?: number
+  textPartsAcked?: number
+  abstractOnly?: boolean
   step?: string
   status?: string
   detail?: string
@@ -25,7 +31,7 @@ export interface ProviderEvent {
 export type RelayDecision =
   | { kind: "ignore" }
   | { kind: "progress"; requestId: string; message: string; airTabId: number; step: string; status: string; detail: string }
-  | { kind: "result"; requestId: string; airTabId: number; text: string; defendedText: string | null; transcript: unknown; stopped: boolean; chatModel: string; notice: string }
+  | { kind: "result"; requestId: string; airTabId: number; text: string; defendedText: string | null; transcript: unknown; stopped: boolean; chatModel: string; notice: string; textSha256: string; textChars: number; textExtracted: number; textParts: number; textPartsAcked: number; abstractOnly: boolean }
   | { kind: "error"; requestId: string; airTabId: number; message: string }
 
 /** A review started from the extension panel has no AIR tab. A review started from the site does. */
@@ -64,6 +70,12 @@ export function relayFromProvider(job: RelayJob | null, senderTabId: number | un
         stopped: Boolean(message.stopped),
         chatModel: typeof message.chatModel === "string" && message.chatModel.trim() ? message.chatModel.trim() : "unknown (site default)",
         notice: typeof message.notice === "string" ? message.notice : "",
+        textSha256: typeof message.textSha256 === "string" ? message.textSha256 : "",
+        textChars: typeof message.textChars === "number" ? message.textChars : 0,
+        textExtracted: typeof message.textExtracted === "number" ? message.textExtracted : 0,
+        textParts: typeof message.textParts === "number" ? message.textParts : 0,
+        textPartsAcked: typeof message.textPartsAcked === "number" ? message.textPartsAcked : 0,
+        abstractOnly: message.abstractOnly === true,
       }
     }
     return { kind: "error", requestId: job.requestId, airTabId: job.airTabId, message: message.message || "The chat did not return a review." }
@@ -96,6 +108,12 @@ export function extensionEnvelope(decision: Exclude<RelayDecision, { kind: "igno
       stopped: decision.stopped,
       chatModel: decision.chatModel,
       notice: decision.notice,
+      textSha256: decision.textSha256,
+      textChars: decision.textChars,
+      textExtracted: decision.textExtracted,
+      textParts: decision.textParts,
+      textPartsAcked: decision.textPartsAcked,
+      abstractOnly: decision.abstractOnly,
     }
   }
   return { source: EXTENSION_SOURCE, version: PROTOCOL_VERSION, type: "air-web-chat-error", requestId: decision.requestId, message: decision.message }

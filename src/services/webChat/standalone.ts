@@ -77,6 +77,7 @@ export function packetForLocalPaper(options: {
   criterionProfile?: string
   /** Lookup result. When absent, a DOI or Zenodo URL in the paper text is used. */
   source?: ZenodoRecord | null
+  localExtractChars?: number
 }): WebChatPacket {
   const record = options.source ?? sourceRecordFromText(options.filename, options.text) ?? localPaperRecord(options.filename)
   return buildWebChatPacket({
@@ -87,6 +88,7 @@ export function packetForLocalPaper(options: {
     record,
     documents: [{ filename: options.filename, text: options.text }],
     useTextPage: Boolean(paperTextRecordId(record)),
+    localExtractChars: options.localExtractChars,
   })
 }
 

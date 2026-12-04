@@ -19,7 +19,7 @@ export function webChatSubmitHeaders(): Record<string, string> {
   return ready.ok ? ready.headers : { "content-type": "application/json" }
 }
 
-export async function postWebChatSubmission(body: unknown): Promise<{ ok: boolean; status: number; error?: string; duplicate?: boolean }> {
+export async function postWebChatSubmission(body: unknown): Promise<{ ok: boolean; status: number; error?: string; duplicate?: boolean; existingScore?: number | null; existingAt?: string | null }> {
   const ready = leaderboardRequest(import.meta.env.VITE_SUPABASE_ANON_KEY)
   if (!ready.ok) return { ok: false, status: 0, error: ready.error }
   const response = await fetch(WEB_CHAT_SUBMIT_URL, {
@@ -27,7 +27,14 @@ export async function postWebChatSubmission(body: unknown): Promise<{ ok: boolea
     headers: ready.headers,
     body: JSON.stringify(body),
   })
-  const payload = (await response.json().catch(() => null)) as { error?: string; message?: string; duplicate?: boolean } | null
+  const payload = (await response.json().catch(() => null)) as { error?: string; message?: string; duplicate?: boolean; existingScore?: number | null; existingAt?: string | null } | null
   const error = payload?.error || payload?.message
-  return { ok: response.ok, status: response.status, error, duplicate: payload?.duplicate }
+  return {
+    ok: response.ok,
+    status: response.status,
+    error,
+    duplicate: payload?.duplicate,
+    existingScore: typeof payload?.existingScore === "number" ? payload.existingScore : null,
+    existingAt: typeof payload?.existingAt === "string" ? payload.existingAt : null,
+  }
 }
