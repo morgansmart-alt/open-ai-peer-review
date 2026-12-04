@@ -4,7 +4,7 @@ import { readingCriteria } from "../src/domain/profiles.ts"
 import { acceptWebChatResult } from "../src/services/webChat/accept.ts"
 import { webChatModelId } from "../src/services/webChat/chatModel.ts"
 import { extractPdfText } from "../src/services/webChat/pdfExtract.ts"
-import { documentsForPaper } from "../src/services/webChat/pdfPaper.ts"
+import { documentsForPaper, type PaperRead } from "../src/services/webChat/pdfPaper.ts"
 import { WEB_CHAT_PDF_PAGES } from "../src/services/webChat/packet.ts"
 import { EXTENSION_SOURCE, PAGE_SOURCE, PROTOCOL_VERSION } from "../src/services/webChat/protocol.ts"
 import { globalGoalsSendNote, patchReviewProgress, recordStep, renderReviewApp, type ReviewModel, type StepLogEntry } from "../src/services/webChat/reviewView.ts"
@@ -12,8 +12,8 @@ import { defendedFromReply } from "../src/services/webChat/defence.ts"
 import { defenceRoundCounts, runSummary } from "../src/services/webChat/runSummary.ts"
 import { FETCHED_TEXT_MISMATCH, FULL_TEXT_MISSING, normalizePublicationLink, resolvePublication, shouldUseFetchedText, textFromArticleXml, type PublicationPreview } from "../src/services/webChat/publication.ts"
 import { analysisToStore, reviewAnalysis } from "../src/services/jsonText.ts"
-import { assessCoverage, INCOMPLETE_TEXT_MESSAGE, linkDraft, panelResult, serverShorterWarning, THIN_BODY_MESSAGE, type PaperCoverage } from "../src/services/webChat/paperBody.ts"
-import { choosePaperTextPage, fullTextPanelLine, pdfBodyChars, paperTextRecordId } from "../src/services/webChat/paperText.ts"
+import { assessLookedUpPaper, INCOMPLETE_TEXT_MESSAGE, linkDraft, panelResult, serverShorterWarning, THIN_BODY_MESSAGE, type PaperCoverage } from "../src/services/webChat/paperBody.ts"
+import { choosePaperTextPage, copiedFileChars, fullTextPanelLine, pdfBodyChars, paperTextRecordId } from "../src/services/webChat/paperText.ts"
 import { alreadyOnBoardMessage, publishedStatus, submissionFromReview } from "../src/services/webChat/submission.ts"
 import { postWebChatSubmission } from "../src/services/webChat/submit.ts"
 import {
@@ -33,6 +33,13 @@ import {
 } from "../src/services/webChat/standalone.ts"
 import { uid } from "../src/services/hash.ts"
 import type { StoredReview } from "../src/domain/types.ts"
+
+type HeldPaper = { filename: string; text: string; note?: string; coverage?: Omit<PaperCoverage, "text"> }
+
+// The built-bundle test sets this before the script runs. The side panel does not.
+if ((globalThis as { __AIR_PDF_PROBE__?: boolean }).__AIR_PDF_PROBE__) {
+  ;(globalThis as { __airExtractPdfText?: typeof extractPdfText }).__airExtractPdfText = extractPdfText
+}
 
 const root = document.querySelector("#app")
 if (!root || !(root instanceof HTMLElement)) throw new Error("Missing panel root")
@@ -58,7 +65,7 @@ let sendState: Record<string, "sending" | "published" | "duplicate"> = {}
 let sendNotes: Record<string, string> = {}
 let publishedKeys: Record<string, "published" | "duplicate"> = {}
 let requestId = ""
-let pendingPaper: { filename: string; text: string; note?: string } | null = null
+let pendingPaper: HeldPaper | null = null
 
 function rememberStep(step: string, stepStatus: string, detail = ""): StepLogEntry[] {
   const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
@@ -220,7 +227,7 @@ function paint(): void {
   )
 }
 
-async function readPaper(next: File): Promise<{ filename: string; text: string; note?: string }> {
+async function readPaper(next: File): Promise<HeldPaper> {
   const filename = next.name || "paper.txt"
   if (/\.pdf$/i.test(filename) || next.type === "application/pdf") {
     return readPdfBytes(filename, await next.arrayBuffer())
@@ -264,12 +271,15 @@ async function lookup(): Promise<void> {
         })
       : null
     const pageLine = page ? fullTextPanelLine(page.body) : ""
-    const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0
-    const assessed = assessCoverage({
+    if (paper.text.length === 0) throw new Error(paper.note || "The PDF produced no text.")
+    // pdfBodyChars is the PDF section only. copiedFileChars also counts Markdown and TeX the service copied.
+    const serverChars = page ? copiedFileChars(page.body) || pdfBodyChars(page.body) || page.body.length : 0
+    const assessed = assessLookedUpPaper({
       text: paper.text,
-      ...paper.coverage,
+      coverage: paper.coverage,
       paperTextChars: serverChars || undefined,
-      abstractLanding: paper.filename === "abstract.txt" || paper.coverage?.abstractLanding,
+      abstractLanding: paper.filename === "abstract.txt",
+      failure: paper.note,
     })
     const localLine = assessed.refuse
       ? assessed.message
@@ -306,19 +316,32 @@ function pdfBytes(bytes: ArrayBuffer): boolean {
   return head.length >= 4 && head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46
 }
 
-async function paperFromPublication(preview: PublicationPreview): Promise<{ filename: string; text: string; note?: string; coverage?: PaperCoverage }> {
+function fetchFailure(status: number, contentType: string, problem: string): string {
+  const type = contentType.trim() || "unknown"
+  return `${problem} (HTTP ${status}, content-type ${type}).`
+}
+
+async function readPublicationFile(url: string): Promise<PaperRead> {
+  try {
+    const response = await fetch(url)
+    const contentType = response.headers.get("content-type") ?? ""
+    if (!response.ok) return { ok: false, bytes: new Uint8Array(), status: response.status, contentType }
+    return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()), status: response.status, contentType }
+  } catch (caught) {
+    const message = caught instanceof Error ? caught.message : "The download failed."
+    return { ok: false, bytes: new Uint8Array(), error: message }
+  }
+}
+
+async function paperFromPublication(preview: PublicationPreview): Promise<HeldPaper> {
   if (preview.source) {
-    let coverage: PaperCoverage | undefined
+    let coverage: Omit<PaperCoverage, "text"> | undefined
     const gathered = await documentsForPaper(
       preview.source,
-      async (url) => {
-        const response = await fetch(url)
-        if (!response.ok) return { ok: false, bytes: new Uint8Array() }
-        return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()) }
-      },
+      readPublicationFile,
       async (bytes) => {
         const extracted = await extractPdfText(bytes, undefined, WEB_CHAT_PDF_PAGES)
-        coverage = coverageFromExtract(extracted)
+        if (extracted.text.trim()) coverage = coverageFromExtract(extracted)
         return extracted
       },
     )
@@ -340,24 +363,32 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
   if (!urls.length) throw new Error(preview.note || FULL_TEXT_MISSING)
   let last = FULL_TEXT_MISSING
   for (const url of urls) {
+    let status = 0
+    let contentType = ""
     try {
       const response = await fetch(url)
+      status = response.status
+      contentType = response.headers.get("content-type") ?? ""
       if (!response.ok) {
-        last = `The full text at ${url} returned ${response.status}. ${FULL_TEXT_MISSING}`
+        last = `${fetchFailure(status, contentType, `The full text at ${url} returned`)} ${FULL_TEXT_MISSING}`
         continue
       }
       const bytes = await response.arrayBuffer()
       if (!pdfBytes(bytes)) {
-        last = FULL_TEXT_MISSING
+        last = `${fetchFailure(status, contentType, "The download was not a PDF")} ${FULL_TEXT_MISSING}`
         continue
       }
       const extracted = await readPdfBytes(preview.filename || "paper.pdf", bytes)
+      if (!extracted.text.trim()) {
+        last = fetchFailure(status, contentType, "The PDF had no extractable text")
+        continue
+      }
       const accepted = acceptedText(extracted.text, preview)
       if (!accepted?.text.trim()) {
         last = FETCHED_TEXT_MISMATCH
         continue
       }
-      const judged = assessCoverage({ text: accepted.text, ...extracted.coverage })
+      const judged = assessLookedUpPaper({ text: accepted.text, coverage: extracted.coverage })
       if (judged.refuse) {
         last = judged.message
         continue
@@ -365,15 +396,16 @@ async function paperFromPublication(preview: PublicationPreview): Promise<{ file
       return { ...accepted, coverage: extracted.coverage, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || undefined }
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "The download failed."
-      last = /failed to fetch/i.test(message) ? `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}` : message
+      if (/failed to fetch/i.test(message)) last = `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}`
+      else if (status) last = fetchFailure(status, contentType, `The PDF could not be read: ${message}`)
+      else last = message
     }
   }
   throw new Error(last)
 }
 
-function coverageFromExtract(extracted: { sourcePages: number; pagesRead: number; pagesWithText: number; lastPageReached: boolean }): PaperCoverage {
+function coverageFromExtract(extracted: { sourcePages: number; pagesRead: number; pagesWithText: number; lastPageReached: boolean }): Omit<PaperCoverage, "text"> {
   return {
-    text: "",
     sourcePages: extracted.sourcePages,
     pagesRead: extracted.pagesRead,
     pagesWithText: extracted.pagesWithText,
@@ -381,7 +413,7 @@ function coverageFromExtract(extracted: { sourcePages: number; pagesRead: number
   }
 }
 
-async function readPdfBytes(filename: string, bytes: ArrayBuffer): Promise<{ filename: string; text: string; note?: string; coverage: PaperCoverage }> {
+async function readPdfBytes(filename: string, bytes: ArrayBuffer): Promise<HeldPaper> {
   const extracted = await extractPdfText(new Uint8Array(bytes), undefined, WEB_CHAT_PDF_PAGES)
   return {
     filename,
@@ -407,7 +439,13 @@ async function run(): Promise<void> {
     if (!paper.text.trim()) {
       throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.")
     }
-    const assessed = assessCoverage({ text: paper.text, ...paper.coverage, abstractLanding: paper.filename === "abstract.txt" })
+    if (paper.text.length === 0) throw new Error(paper.note || "The PDF produced no text.")
+    const assessed = assessLookedUpPaper({
+      text: paper.text,
+      coverage: paper.coverage,
+      abstractLanding: paper.filename === "abstract.txt",
+      failure: paper.note,
+    })
     if (assessed.refuse) throw new Error(assessed.message)
     if (textStatus.startsWith(THIN_BODY_MESSAGE) || textStatus.startsWith(INCOMPLETE_TEXT_MESSAGE)) throw new Error(textStatus)
     pendingPaper = paper

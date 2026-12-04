@@ -65,6 +65,32 @@ function bodyStats(text: string, pages?: PageCoverage): Pick<BodyAssessment, "ch
  * A 5,000-character note that covers its pages passes. A 2,000-character abstract
  * of a 40-page paper does not.
  */
+/**
+ * Look up's gate. A coverage object must not replace the extracted text:
+ * an empty `coverage.text` used to make every paper look like 0 characters.
+ * A real empty extract is the download or parser error, not the coverage line.
+ */
+export function assessLookedUpPaper(input: {
+  text: string
+  coverage?: Partial<PaperCoverage>
+  paperTextChars?: number
+  abstractLanding?: boolean
+  failure?: string
+}): BodyAssessment {
+  if (input.text.length === 0) {
+    const message = input.failure?.trim() || "The PDF produced no text."
+    return { chars: 0, proseRatio: 0, pagesWithTextRatio: null, refuse: true, abstractOnly: false, message }
+  }
+  const coverage: Partial<PaperCoverage> = { ...input.coverage }
+  delete coverage.text
+  return assessCoverage({
+    ...coverage,
+    text: input.text,
+    paperTextChars: input.paperTextChars ?? coverage.paperTextChars,
+    abstractLanding: input.abstractLanding ?? coverage.abstractLanding,
+  })
+}
+
 export function assessCoverage(input: PaperCoverage): BodyAssessment {
   const stats = bodyStats(input.text, input.sourcePages != null && input.pagesWithText != null ? { total: input.sourcePages, withText: input.pagesWithText } : undefined)
   const reasons: string[] = []

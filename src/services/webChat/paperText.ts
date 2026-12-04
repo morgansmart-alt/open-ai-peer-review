@@ -180,7 +180,10 @@ export function pageSaysFilesClosed(body: string): boolean {
   return FILES_CLOSED.test(body)
 }
 
-/** Characters under a `## something.pdf` heading. That is the extracted paper, not the record outline. */
+/**
+ * Characters under a `## something.pdf` heading. Markdown and TeX sections are not included.
+ * Record 17651481's paper-text page also copies a `.md` and a `.tex`; this count is the PDF only.
+ */
 export function pdfBodyChars(page: string): number {
   let count = 0
   for (const chunk of page.split(/\n(?=## )/)) {
@@ -189,6 +192,33 @@ export function pdfBodyChars(page: string): number {
     count += chunk.replace(/^##\s+.+\n?/, "").trim().length
   }
   return count
+}
+
+const COPIED_FILE_HEADING = /^##\s+(.+\.(?:pdf|tex|md|markdown|txt|html|htm|xml|json|csv|tsv|rst))\s*$/i
+
+/**
+ * Characters of every file the paper-text page copied (`## name.pdf`, `## name.md`, `## name.tex`).
+ * A `## Abstract` heading inside the Markdown is part of that file, not a new one.
+ * `pdfBodyChars` is the PDF section alone, so it undercounts a record such as 17651481.
+ */
+export function copiedFileChars(page: string): number {
+  let total = 0
+  let lines: string[] | null = null
+  const flush = () => {
+    if (!lines) return
+    total += lines.join("\n").trim().length
+    lines = null
+  }
+  for (const line of page.split("\n")) {
+    if (COPIED_FILE_HEADING.test(line)) {
+      flush()
+      lines = []
+      continue
+    }
+    if (lines) lines.push(line)
+  }
+  flush()
+  return total
 }
 
 function fileSections(body: string, pdfOnly: boolean): string[] {

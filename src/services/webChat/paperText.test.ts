@@ -15,6 +15,7 @@ import {
   choosePaperTextUrl,
   fullTextIncludedLine,
   fullTextPanelLine,
+  copiedFileChars,
   pdfBodyChars,
   couldNotReadPaper,
   formatPaperText,
@@ -284,6 +285,24 @@ describe("json repair and the text page check", () => {
     expect(chosen?.url).toContain("functions/v1/paper-text?id=437445")
     expect(chosen?.body).toContain("economy irradiation on facades")
     expect(pdfBodyChars(servicePage)).toBe("economy irradiation on facades".length)
+    const withSources = [
+      "## paper_en.pdf",
+      "The PDF body.",
+      "",
+      "## paper_en.tex",
+      "The TeX source.",
+      "",
+      "## paper.md",
+      "# Title",
+      "## Abstract",
+      "The claim is in the markdown.",
+    ].join("\n")
+    const markdown = "# Title\n## Abstract\nThe claim is in the markdown."
+    expect(pdfBodyChars(withSources)).toBe("The PDF body.".length)
+    expect(copiedFileChars(withSources)).toBe("The PDF body.".length + "The TeX source.".length + markdown.length)
+    const spaced = "## CODATA values 2014.pdf\nThe constants.\n\n## notes.tex\nThe source."
+    expect(pdfBodyChars(spaced)).toBe("The constants.".length)
+    expect(copiedFileChars(spaced)).toBe("The constants.".length + "The source.".length)
     expect(fullTextPanelLine(servicePage)).toContain("Full text included")
     expect(fullTextPanelLine(servicePage)).not.toContain("too thin")
     expect(fullTextPanelLine(stale)).toContain("Abstract only")

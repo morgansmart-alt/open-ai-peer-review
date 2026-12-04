@@ -161,4 +161,39 @@ describe("open-licence PDF text", () => {
     expect(page).not.toContain("are not public")
     expect(page).not.toContain("Full text unavailable")
   })
+
+  it("names the HTTP status, content-type, and exception when a PDF yields no text", async () => {
+    const denied = await documentsForPaper(record, async () => ({
+      ok: false,
+      bytes: new Uint8Array(),
+      status: 403,
+      contentType: "text/html; charset=utf-8",
+    }), extractPdfText)
+    expect(denied.documents).toEqual([])
+    expect(denied.unavailable).toContain("HTTP 403")
+    expect(denied.unavailable).toContain("content-type text/html; charset=utf-8")
+    expect(denied.unavailable).not.toContain("does not cover")
+
+    const html = await documentsForPaper(record, async () => ({
+      ok: true,
+      bytes: new TextEncoder().encode("<html>sign in</html>"),
+      status: 200,
+      contentType: "text/html",
+    }), extractPdfText)
+    expect(html.unavailable).toContain("not a PDF")
+    expect(html.unavailable).toContain("HTTP 200")
+    expect(html.unavailable).toContain("content-type text/html")
+
+    const broken = await documentsForPaper(
+      record,
+      async () => ({ ok: true, bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), status: 200, contentType: "application/pdf" }),
+      async () => {
+        throw new Error("Invalid PDF structure.")
+      },
+    )
+    expect(broken.unavailable).toContain("HTTP 200")
+    expect(broken.unavailable).toContain("content-type application/pdf")
+    expect(broken.unavailable).toContain("Invalid PDF structure.")
+    expect(broken.unavailable).not.toContain("does not cover")
+  })
 })
