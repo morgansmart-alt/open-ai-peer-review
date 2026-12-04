@@ -44772,6 +44772,20 @@ ${text2.slice(end + 1)}`;
       pagesWithTextRatio: pages && pages.total > 0 ? pages.withText / pages.total : null
     };
   }
+  function assessLookedUpPaper(input) {
+    if (input.text.length === 0) {
+      const message = input.failure?.trim() || "The PDF produced no text.";
+      return { chars: 0, proseRatio: 0, pagesWithTextRatio: null, refuse: true, abstractOnly: false, message };
+    }
+    const coverage = { ...input.coverage };
+    delete coverage.text;
+    return assessCoverage({
+      ...coverage,
+      text: input.text,
+      paperTextChars: input.paperTextChars ?? coverage.paperTextChars,
+      abstractLanding: input.abstractLanding ?? coverage.abstractLanding
+    });
+  }
   function assessCoverage(input) {
     const stats = bodyStats(input.text, input.sourcePages != null && input.pagesWithText != null ? { total: input.sourcePages, withText: input.pagesWithText } : void 0);
     const reasons = [];
@@ -44902,6 +44916,26 @@ ${text2.slice(end + 1)}`;
     }
     return count;
   }
+  var COPIED_FILE_HEADING = /^##\s+(.+\.(?:pdf|tex|md|markdown|txt|html|htm|xml|json|csv|tsv|rst))\s*$/i;
+  function copiedFileChars(page) {
+    let total = 0;
+    let lines = null;
+    const flush = () => {
+      if (!lines) return;
+      total += lines.join("\n").trim().length;
+      lines = null;
+    };
+    for (const line of page.split("\n")) {
+      if (COPIED_FILE_HEADING.test(line)) {
+        flush();
+        lines = [];
+        continue;
+      }
+      if (lines) lines.push(line);
+    }
+    flush();
+    return total;
+  }
   function fileSections(body, pdfOnly) {
     const chunks = [];
     for (const chunk of body.split(/\n(?=## )/)) {
@@ -45005,19 +45039,37 @@ ${TRUNCATION_MARK}`, truncated: true };
     if (!unavailable) unavailable = "No file text was copied onto this page.";
     return { documents, unavailable };
   }
+  function readDetail(response, extra) {
+    const parts = [];
+    if (response?.status) parts.push(`HTTP ${response.status}`);
+    if (response?.contentType?.trim()) parts.push(`content-type ${response.contentType.trim()}`);
+    if (extra) parts.push(extra);
+    else if (response?.error?.trim()) parts.push(response.error.trim());
+    return parts.join(", ");
+  }
+  function withDetail(sentence, response, extra) {
+    const detail = readDetail(response, extra);
+    return detail ? `${sentence} (${detail}).` : `${sentence}.`;
+  }
+  function looksLikePdf(bytes) {
+    return bytes.length >= 4 && bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70;
+  }
   async function readPdf(file2, read, extract, documents) {
+    let response = null;
     try {
-      const response = await read(file2.downloadUrl);
+      response = await read(file2.downloadUrl);
       if (response?.tooLarge || (response?.bytes.byteLength ?? 0) > PDF_BYTE_CAP) {
         return "The PDF is larger than 25 MB, so AIR did not copy it.";
       }
-      if (!response?.ok) return "The PDF could not be downloaded.";
+      if (!response?.ok) return withDetail("The PDF could not be downloaded", response);
+      if (!looksLikePdf(response.bytes)) return withDetail("The download was not a PDF", response);
       const extracted = await extract(response.bytes);
-      if (!extracted.text.trim()) return "The PDF had no extractable text.";
+      if (!extracted.text.trim()) return withDetail("The PDF had no extractable text", response);
       documents.push({ filename: file2.key, text: extracted.text });
       return "";
-    } catch {
-      return "The PDF could not be read.";
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "The PDF could not be read.";
+      return withDetail("The PDF could not be read", response, message);
     }
   }
   function crossrefAuthors(work) {
@@ -46278,6 +46330,10 @@ ${JSON.stringify(report)}`),
   }
 
   // extension/review.ts
+  if (globalThis.__AIR_PDF_PROBE__) {
+    ;
+    globalThis.__airExtractPdfText = extractPdfText;
+  }
   var root = document.querySelector("#app");
   if (!root || !(root instanceof HTMLElement)) throw new Error("Missing panel root");
   var providerId = "grok";
@@ -46497,12 +46553,14 @@ ${JSON.stringify(report)}`),
         return { status: response.status, body: await response.text() };
       }) : null;
       const pageLine = page ? fullTextPanelLine(page.body) : "";
-      const serverChars = page ? pdfBodyChars(page.body) || page.body.length : 0;
-      const assessed = assessCoverage({
+      if (paper.text.length === 0) throw new Error(paper.note || "The PDF produced no text.");
+      const serverChars = page ? copiedFileChars(page.body) || pdfBodyChars(page.body) || page.body.length : 0;
+      const assessed = assessLookedUpPaper({
         text: paper.text,
-        ...paper.coverage,
+        coverage: paper.coverage,
         paperTextChars: serverChars || void 0,
-        abstractLanding: paper.filename === "abstract.txt" || paper.coverage?.abstractLanding
+        abstractLanding: paper.filename === "abstract.txt",
+        failure: paper.note
       });
       const localLine = assessed.refuse ? assessed.message : `Full text included (${paper.text.length.toLocaleString("en-US")} chars${/\.pdf$/i.test(paper.filename) ? " from PDF" : ""})`;
       const warning = page ? serverShorterWarning(serverChars, paper.text.length) : "";
@@ -46533,19 +46591,30 @@ ${JSON.stringify(report)}`),
     const head = new Uint8Array(bytes.slice(0, 5));
     return head.length >= 4 && head[0] === 37 && head[1] === 80 && head[2] === 68 && head[3] === 70;
   }
+  function fetchFailure(status2, contentType, problem) {
+    const type = contentType.trim() || "unknown";
+    return `${problem} (HTTP ${status2}, content-type ${type}).`;
+  }
+  async function readPublicationFile(url) {
+    try {
+      const response = await fetch(url);
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.ok) return { ok: false, bytes: new Uint8Array(), status: response.status, contentType };
+      return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()), status: response.status, contentType };
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "The download failed.";
+      return { ok: false, bytes: new Uint8Array(), error: message };
+    }
+  }
   async function paperFromPublication(preview) {
     if (preview.source) {
       let coverage;
       const gathered = await documentsForPaper(
         preview.source,
-        async (url) => {
-          const response = await fetch(url);
-          if (!response.ok) return { ok: false, bytes: new Uint8Array() };
-          return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()) };
-        },
+        readPublicationFile,
         async (bytes) => {
           const extracted = await extractPdfText(bytes, void 0, WEB_CHAT_PDF_PAGES);
-          coverage = coverageFromExtract(extracted);
+          if (extracted.text.trim()) coverage = coverageFromExtract(extracted);
           return extracted;
         }
       );
@@ -46567,24 +46636,32 @@ ${JSON.stringify(report)}`),
     if (!urls.length) throw new Error(preview.note || FULL_TEXT_MISSING);
     let last = FULL_TEXT_MISSING;
     for (const url of urls) {
+      let status2 = 0;
+      let contentType = "";
       try {
         const response = await fetch(url);
+        status2 = response.status;
+        contentType = response.headers.get("content-type") ?? "";
         if (!response.ok) {
-          last = `The full text at ${url} returned ${response.status}. ${FULL_TEXT_MISSING}`;
+          last = `${fetchFailure(status2, contentType, `The full text at ${url} returned`)} ${FULL_TEXT_MISSING}`;
           continue;
         }
         const bytes = await response.arrayBuffer();
         if (!pdfBytes(bytes)) {
-          last = FULL_TEXT_MISSING;
+          last = `${fetchFailure(status2, contentType, "The download was not a PDF")} ${FULL_TEXT_MISSING}`;
           continue;
         }
         const extracted = await readPdfBytes(preview.filename || "paper.pdf", bytes);
+        if (!extracted.text.trim()) {
+          last = fetchFailure(status2, contentType, "The PDF had no extractable text");
+          continue;
+        }
         const accepted = acceptedText(extracted.text, preview);
         if (!accepted?.text.trim()) {
           last = FETCHED_TEXT_MISMATCH;
           continue;
         }
-        const judged = assessCoverage({ text: accepted.text, ...extracted.coverage });
+        const judged = assessLookedUpPaper({ text: accepted.text, coverage: extracted.coverage });
         if (judged.refuse) {
           last = judged.message;
           continue;
@@ -46592,14 +46669,15 @@ ${JSON.stringify(report)}`),
         return { ...accepted, coverage: extracted.coverage, note: [extracted.note, accepted.note].filter(Boolean).join(" ") || void 0 };
       } catch (caught) {
         const message = caught instanceof Error ? caught.message : "The download failed.";
-        last = /failed to fetch/i.test(message) ? `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}` : message;
+        if (/failed to fetch/i.test(message)) last = `The publisher download failed (Failed to fetch). ${FULL_TEXT_MISSING}`;
+        else if (status2) last = fetchFailure(status2, contentType, `The PDF could not be read: ${message}`);
+        else last = message;
       }
     }
     throw new Error(last);
   }
   function coverageFromExtract(extracted) {
     return {
-      text: "",
       sourcePages: extracted.sourcePages,
       pagesRead: extracted.pagesRead,
       pagesWithText: extracted.pagesWithText,
@@ -46631,7 +46709,13 @@ ${JSON.stringify(report)}`),
       if (!paper.text.trim()) {
         throw new Error(paper.note || "That file has no text to review. A scanned PDF needs a text file instead.");
       }
-      const assessed = assessCoverage({ text: paper.text, ...paper.coverage, abstractLanding: paper.filename === "abstract.txt" });
+      if (paper.text.length === 0) throw new Error(paper.note || "The PDF produced no text.");
+      const assessed = assessLookedUpPaper({
+        text: paper.text,
+        coverage: paper.coverage,
+        abstractLanding: paper.filename === "abstract.txt",
+        failure: paper.note
+      });
       if (assessed.refuse) throw new Error(assessed.message);
       if (textStatus.startsWith(THIN_BODY_MESSAGE) || textStatus.startsWith(INCOMPLETE_TEXT_MESSAGE)) throw new Error(textStatus);
       pendingPaper = paper;

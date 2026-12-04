@@ -54,6 +54,12 @@ export interface PaperRead {
   ok: boolean
   bytes: Uint8Array
   tooLarge?: boolean
+  /** HTTP status of the file download, when the reader recorded one. */
+  status?: number
+  /** Content-Type of the file download, when the reader recorded one. */
+  contentType?: string
+  /** A network failure that happened before a response. */
+  error?: string
 }
 
 export async function documentsForPaper(
@@ -91,24 +97,45 @@ export async function documentsForPaper(
   return { documents, unavailable }
 }
 
+function readDetail(response: PaperRead | null, extra?: string): string {
+  const parts: string[] = []
+  if (response?.status) parts.push(`HTTP ${response.status}`)
+  if (response?.contentType?.trim()) parts.push(`content-type ${response.contentType.trim()}`)
+  if (extra) parts.push(extra)
+  else if (response?.error?.trim()) parts.push(response.error.trim())
+  return parts.join(", ")
+}
+
+function withDetail(sentence: string, response: PaperRead | null, extra?: string): string {
+  const detail = readDetail(response, extra)
+  return detail ? `${sentence} (${detail}).` : `${sentence}.`
+}
+
+function looksLikePdf(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46
+}
+
 async function readPdf(
   file: ZenodoFile,
   read: (url: string) => Promise<PaperRead | null>,
   extract: (bytes: Uint8Array) => Promise<{ text: string; truncated: boolean }>,
   documents: { filename: string; text: string }[],
 ): Promise<string> {
+  let response: PaperRead | null = null
   try {
-    const response = await read(file.downloadUrl)
+    response = await read(file.downloadUrl)
     if (response?.tooLarge || (response?.bytes.byteLength ?? 0) > PDF_BYTE_CAP) {
       return "The PDF is larger than 25 MB, so AIR did not copy it."
     }
-    if (!response?.ok) return "The PDF could not be downloaded."
+    if (!response?.ok) return withDetail("The PDF could not be downloaded", response)
+    if (!looksLikePdf(response.bytes)) return withDetail("The download was not a PDF", response)
     const extracted = await extract(response.bytes)
-    if (!extracted.text.trim()) return "The PDF had no extractable text."
+    if (!extracted.text.trim()) return withDetail("The PDF had no extractable text", response)
     documents.push({ filename: file.key, text: extracted.text })
     return ""
-  } catch {
-    return "The PDF could not be read."
+  } catch (caught) {
+    const message = caught instanceof Error ? caught.message : "The PDF could not be read."
+    return withDetail("The PDF could not be read", response, message)
   }
 }
 

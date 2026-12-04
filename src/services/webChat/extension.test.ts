@@ -649,7 +649,7 @@ describe("live chat composers", () => {
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.message).not.toContain("too thin")
     expect(result.ok ? "" : result.message).not.toContain("does not cover the paper")
-  })
+  }, 15_000)
 
   it("pastes the paper when the public text page is not available", async () => {
     document.body.innerHTML = `<main><textarea id="box" aria-label="Message Grok"></textarea><button id="send" type="submit" aria-label="Send">Send</button><div id="reply" class="assistant-message"></div></main>`

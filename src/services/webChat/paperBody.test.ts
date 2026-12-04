@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { assessCoverage, deliveryComplete, proseLine, SERVER_SHORT_RATIO } from "./paperBody.ts"
+import { assessCoverage, assessLookedUpPaper, deliveryComplete, proseLine, SERVER_SHORT_RATIO } from "./paperBody.ts"
 
 describe("full-text fairness gate", () => {
   it("requires every character and every part, not a 70 percent share", () => {
@@ -51,5 +51,32 @@ describe("full-text fairness gate", () => {
       paperTextChars: text.length,
     })
     expect(verdict.refuse).toBe(false)
+  })
+
+  it("does not report 0 characters when coverage carries an empty text field", () => {
+    const text = "A".repeat(20_000)
+    const verdict = assessLookedUpPaper({
+      text,
+      coverage: { text: "", sourcePages: 11, pagesRead: 11, pagesWithText: 11, lastPageReached: true },
+      paperTextChars: 29_380,
+    })
+    expect(verdict.refuse).toBe(false)
+    expect(verdict.message).toBe("")
+    expect(verdict.chars).toBe(20_000)
+  })
+
+  it("shows the download error for an empty extract instead of the coverage line", () => {
+    const failure = "The PDF could not be read (HTTP 200, content-type text/html, Invalid PDF structure)."
+    const verdict = assessLookedUpPaper({
+      text: "",
+      coverage: { text: "", sourcePages: 11, pagesRead: 11, pagesWithText: 0, lastPageReached: false },
+      paperTextChars: 29_380,
+      failure,
+    })
+    expect(verdict.refuse).toBe(true)
+    expect(verdict.message).toBe(failure)
+    expect(verdict.message).toContain("HTTP 200")
+    expect(verdict.message).toContain("content-type text/html")
+    expect(verdict.message).not.toContain("does not cover")
   })
 })
