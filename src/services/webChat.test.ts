@@ -672,5 +672,20 @@ describe("extension panel", () => {
     Object.defineProperty(paste, "clipboardData", { value: { getData: () => " https://zenodo.org/records/437445 " } })
     linkField.dispatchEvent(paste)
     expect(linkField.value).toBe("https://zenodo.org/records/437445")
+    renderReviewApp(
+      app,
+      model({
+        publication: { title: "Old tetrahedrites", authors: ["Ada"], doi: "10.12688/openreseurope.24147.2", url: "https://ore.eu/article/view/1416" },
+        stepLog: [{ at: "16:20:01", step: "paper part 1 of 3", status: "sending" }],
+        status: "Sending paper part 1 of 3",
+      }),
+      actions(),
+    )
+    expect(document.getElementById("publication-preview")?.textContent).toContain("Old tetrahedrites")
+    expect((document.getElementById("review") as HTMLButtonElement).disabled).toBe(false)
+    renderReviewApp(app, model({ link: "https://doi.org/10.1000/new", publication: null, stepLog: [], status: "" }), actions())
+    expect(document.getElementById("publication-preview")).toBeNull()
+    expect(document.getElementById("step-log")).toBeNull()
+    expect((document.getElementById("review") as HTMLButtonElement).disabled).toBe(true)
   })
 })

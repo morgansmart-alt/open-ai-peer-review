@@ -659,7 +659,10 @@ export function stripLeadingPartAcks(text: string): string {
   let previous = ""
   while (rest !== previous) {
     previous = rest
-    rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "")
+    rest = rest
+      .replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "")
+      .replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "")
+      .replace(/^ACK AIR PART \d+\/\d+ [a-z0-9]+.*(?:\n+|$)/i, "")
   }
   return rest
 }

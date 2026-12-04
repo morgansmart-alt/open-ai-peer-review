@@ -3,7 +3,7 @@ import { planDelivery, type DeliveryStep } from "./deliver.ts"
 import { sha256Hex } from "../hash.ts"
 import { assessPaperBody, deliveryComplete, deliveryLine, serverShorterWarning, THIN_BODY_MESSAGE, verifiedPaperChars } from "./paperBody.ts"
 import { FETCHED_TEXT_MISMATCH, shouldUseFetchedText } from "./publication.ts"
-import { GROK_X_MESSAGE_CHARS, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, type PaperDelivery } from "./paperFit.ts"
+import { ackTokenInPrompt, GROK_X_MESSAGE_CHARS, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, replyHasAckToken, type PaperDelivery } from "./paperFit.ts"
 import {
   choosePaperTextPage,
   couldNotReadPaper,
@@ -36,6 +36,8 @@ import {
   addedText,
   chooseReplyBlock,
   confirmComposerText,
+  clearComposer,
+  confirmedInsert,
   foldComposerText,
   liveTurnText,
   freshPartAck,
@@ -228,9 +230,14 @@ async function waitForReply(
     const newest = groups[groups.length - 1] ?? ""
     const grew = groups.length > beforeGroupCount
     const liveFresh = live.text && live.text !== beforeLive ? live.text : ""
-    const partAckText = sentPrompt.includes("Reply only: OK")
-      ? (grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest))
-      : ""
+    const ackToken = ackTokenInPrompt(sentPrompt)
+    const haystack = newest || liveFresh
+    const tokenSeen = Boolean(ackToken) && replyHasAckToken(haystack, ackToken) && (grew || !replyHasAckToken(beforeLive, ackToken))
+    const partAckText = ackToken
+      ? (tokenSeen ? haystack : "")
+      : sentPrompt.includes("Reply only: OK")
+        ? (grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest))
+        : ""
     const snapshot = assistantSnapshot(doc, provider.selectors.assistant, composer)
     const fromSelector = replyAfter(beforeMessages, snapshot.texts)
     const fromRegion = regionReply(doc, composer, beforeRegion, sentPrompt, expect)
@@ -315,7 +322,7 @@ async function waitForReply(
 }
 
 function partTimeoutMessage(label: string, provider: string, sentPrompt: string, detail: string): string {
-  if (sentPrompt.includes("Reply only: OK")) {
+  if (ackTokenInPrompt(sentPrompt) || sentPrompt.includes("Reply only: OK")) {
     return `No new OK was seen for ${label} on ${provider}. ${detail}. Press Stop, then run the review again if a second send already failed.`
   }
   return `Reply step (${label}) on ${provider} timed out. ${detail}.`
@@ -414,16 +421,21 @@ async function sendComposerText(
   while (pending.length > 0) {
     const focused = await focusComposer(composer, hooks)
     note(hooks, label, focused ? "ready" : "waiting", focused ? `Composer focused. Inserting ${pending.length} characters.` : `Composer was not focused. Inserting ${pending.length} characters and re-reading the box.`)
-    const placed = await confirmComposerText(composer, pending, { sleep: (ms) => hooks.sleep(ms), pollMs: Math.min(hooks.pollMs ?? 50, 50), timeoutMs: 2_000 })
-    const verified = `Insert method ${placed.method}. Box holds ${placed.actual.length} raw, ${foldComposerText(placed.actual).length} normalised. Message has ${pending.length} raw, ${foldComposerText(pending).length} normalised.`
-    note(hooks, label, placed.ok ? "verified" : "error", verified, verified)
-    if (placed.ok) hooks.onVerified?.({ label, actual: placed.actual, pending, chunk: placed.chunk })
+    const placed = await confirmedInsert(async (attempt) => {
+      if (attempt > 1) {
+        clearComposer(composer)
+        note(hooks, label, "waiting", `Insert attempt ${attempt} of 3 for ${label}.`)
+        await hooks.sleep(300)
+      }
+      return confirmComposerText(composer, pending, { sleep: (ms) => hooks.sleep(ms), pollMs: Math.min(hooks.pollMs ?? 50, 50), timeoutMs: 2_000 })
+    }, pending.length)
     if (!placed.ok) {
-      throw new TurnError(
-        "insert-miss",
-        `The message box on ${provider.label} did not hold the message for ${label}. The box has ${placed.actual.length} characters and the message has ${pending.length}.`,
-      )
+      clearComposer(composer)
+      throw new TurnError("insert-miss", placed.message)
     }
+    const verified = `Insert method ${placed.method}. Box holds ${placed.actual.length} raw, ${foldComposerText(placed.actual).length} normalised. Message has ${pending.length} raw, ${foldComposerText(pending).length} normalised.`
+    note(hooks, label, "verified", verified, verified)
+    hooks.onVerified?.({ label, actual: placed.actual, pending, chunk: placed.chunk })
     const chunk = placed.chunk
     const rest = pending.slice(chunk.length).trim()
     const beforeMessages = assistantMessages(doc, provider.selectors.assistant, composer)
@@ -545,11 +557,6 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     let lastChunk = ""
     const reportSent = (info: { label: string; actual: string; pending: string; chunk: string }) => {
       lastChunk = info.chunk
-      if (!paperPlan || !paperText) return
-      const sent = verifiedPaperChars(info.chunk, paperText)
-      const acked = paperPlan.parts <= 1 && sent >= paperPlan.extracted ? 1 : partsAcked
-      notice = deliveryLine(sent, paperPlan.extracted, acked, paperPlan.parts)
-      hooks.onProgress?.(notice)
     }
     const sendingHooks = { ...hooks, onVerified: reportSent }
     let planned = planDelivery(activePacket, providerForPlan)
@@ -603,8 +610,13 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     for (let index = 0; index < steps.length; index += 1) {
       const step = steps[index]
       if (!step) continue
-      const paperPart = step.text.includes("Reply only: OK")
-      const label = step.link ? "public text link" : paperPart ? `paper part ${step.index} of ${step.total - 1}` : `part ${step.index} of ${step.total}`
+      const ackToken = ackTokenInPrompt(step.text)
+      const paperPart = Boolean(ackToken)
+      const label = step.link
+        ? "public text link"
+        : paperPart && paperPlan
+          ? `paper part ${partsAcked + 1} of ${paperPlan.parts}`
+          : `part ${step.index} of ${step.total}`
       hooks.onProgress?.(`Sending ${label} on ${provider.label}. Stay on this tab.`)
       const stepHooks = paperPart
         ? {
@@ -633,8 +645,8 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           index = -1
           continue
         }
-        if (paperPart && !isPartAck(reply)) {
-          throw new TurnError("timeout", `Paper part ${step.index} was not acknowledged.`)
+        if (paperPart && !replyHasAckToken(reply, ackToken)) {
+          throw new TurnError("timeout", `Paper part ${partsAcked + 1} of ${paperPlan?.parts ?? step.total} was not acknowledged.`)
         }
         if (paperPart && paperPlan) {
           const partChars = paperPlan.partChars[partsAcked] ?? 0
@@ -644,10 +656,13 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           hooks.onProgress?.(notice)
         }
         if (step.final) {
-          if (paperPlan && paperPlan.parts <= 1 && partsAcked === 0) {
-            charsSent = lastChunk ? verifiedPaperChars(lastChunk, paperText) : paperPlan.sent
-            partsAcked = charsSent >= paperPlan.extracted ? 1 : 0
-            notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, 1)
+          if (paperPlan && paperPlan.parts === 1 && partsAcked === 0) {
+            const covered = lastChunk ? verifiedPaperChars(lastChunk, paperText) : 0
+            if (covered >= paperPlan.extracted) {
+              charsSent = paperPlan.extracted
+              partsAcked = 1
+              notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, paperPlan.parts)
+            }
           }
           if (!paperPlan && charsSent === 0) {
             const pasted = activePacket.files.map((file) => file.text).join("\n\n")
