@@ -245,6 +245,14 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
   link.value = model.link
   link.title = model.link
   link.addEventListener("input", () => actions.onLink(link.value))
+  link.addEventListener("paste", (event) => {
+    const pasted = event.clipboardData?.getData("text") ?? ""
+    if (!pasted.trim()) return
+    event.preventDefault()
+    link.value = pasted.trim()
+    link.setSelectionRange(link.value.length, link.value.length)
+    actions.onLink(link.value)
+  })
   link.addEventListener("blur", () => {
     link.scrollLeft = 0
     link.title = link.value
@@ -417,11 +425,12 @@ export function renderReviewApp(root: HTMLElement, model: ReviewModel, actions: 
         const note = el(row, "p", item.sendNote, item.sendNote.startsWith("Published") || item.sendNote.startsWith("Already on board") ? "status" : "error")
         note.setAttribute("role", "alert")
       }
-      const sendLabel = item.sendState === "sending" ? "Sending…" : "Send to Global Good Idea leaderboard"
+      const posted = item.sendState === "published" || item.sendState === "duplicate"
+      const sendLabel = item.sendState === "sending" ? "Sending…" : posted ? "Already on board" : "Send to Global Good Idea leaderboard"
       const send = el(row, "button", sendLabel, "quiet")
       send.type = "button"
       send.id = `send-${item.id}`
-      send.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || model.busy
+      send.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || posted || model.busy
       if (!send.disabled) send.addEventListener("click", () => actions.onSend(item.id))
     }
     const sendSelected = el(form, "button", model.confirmThin ? "Send selected anyway" : "Send selected", "quiet")

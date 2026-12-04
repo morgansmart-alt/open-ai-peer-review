@@ -3752,7 +3752,7 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
 
   // src/services/webChat/paperFit.ts
   var GROK_X_MESSAGE_CHARS = 8e4;
-  var PART_REPLY_TIMEOUT_MS = 9e4;
+  var PART_REPLY_TIMEOUT_MS = 45e3;
   function messagePartSize(oneMessage) {
     return Math.max(4e3, oneMessage - 800);
   }
@@ -4268,19 +4268,25 @@ ${code}
     const name = classNameOf(el);
     return name.includes("group/user") || name.includes("items-end");
   }
-  function grokXTurn(doc, composer) {
-    const turns = queryAllDeep(doc, "div.group").filter((el) => {
+  function grokXGroups(doc, composer) {
+    return queryAllDeep(doc, "div").filter((el) => {
       if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
-      return true;
+      const name = classNameOf(el);
+      return /(?:^|\s)group(?:\/|\s|$)/.test(name);
     });
+  }
+  function grokXAssistantGroups(doc, composer) {
+    const turns = grokXGroups(doc, composer);
     let lastUser = -1;
     turns.forEach((el, index) => {
       if (isUserTurn(el)) lastUser = index;
     });
-    const reply = turns.filter((el, index) => index > lastUser && !isUserTurn(el));
+    return turns.filter((el, index) => index > lastUser && !isUserTurn(el)).map((el) => textWithoutChips(el).trim()).filter(Boolean);
+  }
+  function grokXTurn(doc, composer) {
+    const reply = grokXAssistantGroups(doc, composer);
     if (!reply.length) return { text: "", candidate: "" };
-    const text = reply.map((el) => textWithoutChips(el)).map((part) => part.trim()).filter(Boolean).join("\n\n");
-    return { text, candidate: "div.group" };
+    return { text: reply.join("\n\n"), candidate: "div.group" };
   }
   function liveTurnText(doc, providerId, composer) {
     if (providerId === "grok") return grokComTurn(doc, composer);
@@ -4558,9 +4564,19 @@ ${code}
   }
   var ACK_PATTERN = /\bRECEIVED(?:\s+(?:FILES|INSTRUCTIONS))?\s+\d+\b/i;
   function isPartAck(text) {
-    const compact = text.replace(/\s+/g, " ").trim();
+    const compact = text.replace(/\s+/g, " ").replace(/\b(?:thinking|reasoning)\b/gi, "").trim();
     if (!compact || compact.length > 48) return false;
     return /^(?:ok|okay)[.!]?$/i.test(compact) || /^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?$/i.test(compact);
+  }
+  function freshPartAck(before, current) {
+    if (!current || current === before) return "";
+    if (isPartAck(current)) return current.trim();
+    const added = current.startsWith(before) ? current.slice(before.length).trim() : "";
+    if (added && isPartAck(added)) return added;
+    const lines = current.split(/\n/).map((line) => line.trim()).filter(Boolean);
+    const last = lines[lines.length - 1] ?? "";
+    if (isPartAck(last) && !before.trim().endsWith(last)) return last;
+    return "";
   }
   function ackLabel(text) {
     const compact = text.replace(/\s+/g, " ").trim();
@@ -4747,7 +4763,7 @@ ${code}
     if (expect === "json" && !reviewJsonBlock(reply)) return "reply seen, JSON not parsed";
     return "reply seen";
   }
-  async function waitForReply(doc, provider, beforeMessages, hooks, composer, label = "review", expect = "json", attempt = 1, beforeRegion = "", sentPrompt = "", beforeLive = "") {
+  async function waitForReply(doc, provider, beforeMessages, hooks, composer, label = "review", expect = "json", attempt = 1, beforeRegion = "", sentPrompt = "", beforeLive = "", beforeGroupCount = 0) {
     note(hooks, label, "waiting", `Waiting for the reply: ${label}.`);
     await hooks.keepAwake?.();
     const pollMs = hooks.pollMs ?? 400;
@@ -4767,7 +4783,11 @@ ${code}
     while (Date.now() - start < timeoutMs) {
       if (hooks.aborted()) throw new TurnError("cancelled", "Cancelled. The provider tab stays open.");
       const live = liveTurnText(doc, provider.id, composer);
+      const groups = provider.id === "grok-x" ? grokXAssistantGroups(doc, composer) : [];
+      const newest = groups[groups.length - 1] ?? "";
+      const grew = groups.length > beforeGroupCount;
       const liveFresh = live.text && live.text !== beforeLive ? live.text : "";
+      const partAckText = sentPrompt.includes("Reply only: OK") ? grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest) : "";
       const snapshot2 = assistantSnapshot(doc, provider.selectors.assistant, composer);
       const fromSelector2 = replyAfter(beforeMessages, snapshot2.texts);
       const fromRegion2 = regionReply(doc, composer, beforeRegion, sentPrompt, expect);
@@ -4792,10 +4812,10 @@ ${code}
         note(hooks, label, reply2 ? "reading" : "waiting", `Waiting for the reply: ${label}.`, diagnostic2);
         lastLog = Date.now();
       }
-      const partAck = expect === "text" && sentPrompt.includes("Reply only: OK") && isPartAck(liveFresh);
+      const partAck = expect === "text" && Boolean(partAckText);
       if (partAck) {
         partAckFor += pollMs;
-        if (partAckFor >= 3e3) return liveFresh;
+        if (partAckFor >= 3e3) return partAckText;
       } else partAckFor = 0;
       if (expect === "text" && ack && !reply2 && !streaming) {
         if (ack === lastAck && ackStable >= stableMs) return ack;
@@ -4826,9 +4846,9 @@ ${code}
         if (attempt < 2) {
           note(hooks, label, "waiting", `Still waiting for a stable reply: ${label}. ${empty}`, empty);
           await hooks.keepAwake?.();
-          return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive);
+          return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive, beforeGroupCount);
         }
-        throw new TurnError("timeout", `Reply step (${label}) on ${provider.label} timed out with no reply. ${empty}.`);
+        throw new TurnError("timeout", partTimeoutMessage(label, provider.label, sentPrompt, empty));
       }
       await hooks.sleep(pollMs);
     }
@@ -4842,9 +4862,15 @@ ${code}
     if (attempt < 2) {
       note(hooks, label, "waiting", `Still waiting for a stable reply: ${label}. ${diagnostic}`, diagnostic);
       await hooks.keepAwake?.();
-      return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive);
+      return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive, beforeGroupCount);
     }
-    throw new TurnError("timeout", `Reply step (${label}) on ${provider.label} did not finish. ${diagnostic}. ${replyTimeoutReason(seen, expect)}.`);
+    throw new TurnError("timeout", partTimeoutMessage(label, provider.label, sentPrompt, `${diagnostic}. ${replyTimeoutReason(seen, expect)}`));
+  }
+  function partTimeoutMessage(label, provider, sentPrompt, detail) {
+    if (sentPrompt.includes("Reply only: OK")) {
+      return `No new OK was seen for ${label} on ${provider}. ${detail}. Press Stop, then run the review again if a second send already failed.`;
+    }
+    return `Reply step (${label}) on ${provider} timed out. ${detail}.`;
   }
   async function waitForEnabledSubmit(doc, provider, composer, hooks) {
     const timeoutMs = hooks.submitReadyMs ?? 5e3;
@@ -4942,14 +4968,15 @@ ${code}
       const beforeMessages = assistantMessages(doc, provider.selectors.assistant, composer);
       const beforeRegion = visibleReplyText(doc, composer);
       const beforeLive = liveTurnText(doc, provider.id, composer).text;
+      const beforeGroupCount = provider.id === "grok-x" ? grokXAssistantGroups(doc, composer).length : 0;
       const beforeAssistant = beforeMessages[beforeMessages.length - 1] ?? "";
       note(hooks, label, "sending", `Sending ${label}${rest ? ` part ${part}` : ""} on ${provider.label}. ${chunk.length} characters verified in the message box.`);
       const method = await commitSend(doc, provider, composer, beforeAssistant, hooks);
       note(hooks, label, "sent", `Send step on ${provider.label}. Method that sent: ${method}.`);
-      if (!rest) return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, 1, beforeRegion, chunk, beforeLive);
+      if (!rest) return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, 1, beforeRegion, chunk, beforeLive, beforeGroupCount);
       part += 1;
       pending = rest;
-      await waitForReply(doc, provider, beforeMessages, hooks, composer, `${label} part ${part - 1}`, "text", 1, beforeRegion, chunk, beforeLive);
+      await waitForReply(doc, provider, beforeMessages, hooks, composer, `${label} part ${part - 1}`, "text", 1, beforeRegion, chunk, beforeLive, beforeGroupCount);
     }
     throw new TurnError("insert-miss", `The message for ${label} was empty.`);
   }
@@ -5101,7 +5128,12 @@ ${code}
         const paperPart2 = step.text.includes("Reply only: OK");
         const label = step.link ? "public text link" : paperPart2 ? `paper part ${step.index} of ${step.total - 1}` : `part ${step.index} of ${step.total}`;
         hooks.onProgress?.(`Sending ${label} on ${provider.label}. Stay on this tab.`);
-        const stepHooks = paperPart2 ? { ...sendingHooks, stepTimeoutMs: Math.min(sendingHooks.stepTimeoutMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS), stableMs: Math.min(sendingHooks.stableMs ?? 3e3, 3e3) } : sendingHooks;
+        const stepHooks = paperPart2 ? {
+          ...sendingHooks,
+          stepTimeoutMs: Math.min(sendingHooks.stepTimeoutMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS),
+          replySilentMs: Math.min(sendingHooks.replySilentMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS),
+          stableMs: Math.min(sendingHooks.stableMs ?? 3e3, 3e3)
+        } : sendingHooks;
         try {
           const reply = await sendStep(doc, provider, step, stepHooks, label);
           partRetry = false;

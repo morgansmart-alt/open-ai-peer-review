@@ -3780,6 +3780,14 @@ ${text2.slice(end + 1)}`;
     link2.value = model.link;
     link2.title = model.link;
     link2.addEventListener("input", () => actions.onLink(link2.value));
+    link2.addEventListener("paste", (event) => {
+      const pasted = event.clipboardData?.getData("text") ?? "";
+      if (!pasted.trim()) return;
+      event.preventDefault();
+      link2.value = pasted.trim();
+      link2.setSelectionRange(link2.value.length, link2.value.length);
+      actions.onLink(link2.value);
+    });
     link2.addEventListener("blur", () => {
       link2.scrollLeft = 0;
       link2.title = link2.value;
@@ -3943,11 +3951,12 @@ ${text2.slice(end + 1)}`;
           const note = el(row, "p", item.sendNote, item.sendNote.startsWith("Published") || item.sendNote.startsWith("Already on board") ? "status" : "error");
           note.setAttribute("role", "alert");
         }
-        const sendLabel = item.sendState === "sending" ? "Sending\u2026" : "Send to Global Good Idea leaderboard";
+        const posted = item.sendState === "published" || item.sendState === "duplicate";
+        const sendLabel = item.sendState === "sending" ? "Sending\u2026" : posted ? "Already on board" : "Send to Global Good Idea leaderboard";
         const send2 = el(row, "button", sendLabel, "quiet");
         send2.type = "button";
         send2.id = `send-${item.id}`;
-        send2.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || model.busy;
+        send2.disabled = Boolean(item.mismatch) || Boolean(item.abstractOnly) || item.sendState === "sending" || posted || model.busy;
         if (!send2.disabled) send2.addEventListener("click", () => actions.onSend(item.id));
       }
       const sendSelected = el(form, "button", model.confirmThin ? "Send selected anyway" : "Send selected", "quiet");
@@ -4120,7 +4129,13 @@ ${text2.slice(end + 1)}`;
       return { kind: "doi", doi, url: `https://doi.org/${doi}` };
     }
     if (/^https?:\/\/\S+\.pdf(?:\?\S*)?$/i.test(raw)) return { kind: "pdf", pdfUrl: raw };
+    if (/open-research-europe\.ec\.europa\.eu\/articles\/\d+-\d+/i.test(raw) || /(?:^|\/\/)ore\.eu\/(?:legacy\/articles\/|article\/view\/)/i.test(raw)) {
+      return { kind: "ore", url: raw };
+    }
     return { kind: "unknown" };
+  }
+  function doiFromOpenResearchPage(html) {
+    return html.match(/10\.12688\/openreseurope\.\d+\.\d+/)?.[0] ?? "";
   }
   function previewFromZenodo(record) {
     const pdf = record.files.find((file2) => file2.extension === "pdf") ?? record.files.find((file2) => file2.downloadUrl);
@@ -4177,6 +4192,13 @@ ${text2.slice(end + 1)}`;
     if (ref.kind === "pdf") {
       return { title: filenameFrom(ref.pdfUrl), authors: [], doi: "", url: ref.pdfUrl, pdfUrl: ref.pdfUrl, filename: filenameFrom(ref.pdfUrl) };
     }
+    if (ref.kind === "ore") {
+      const page = await fetcher(ref.url, { redirect: "follow" });
+      if (!page.ok) throw new Error(`That Open Research Europe page returned ${page.status}.`);
+      const doi = doiFromOpenResearchPage(await page.text());
+      if (!doi) throw new Error("That Open Research Europe page did not include a DOI.");
+      return openAccessPreview(doi, fetcher);
+    }
     const landed = await fetcher(ref.url, { redirect: "follow" });
     const finalUrl = landed.url || ref.url;
     const next = classifyPublication(finalUrl);
@@ -4196,7 +4218,7 @@ ${text2.slice(end + 1)}`;
     return { xmlUrl: xml?.URL ?? "", pdfUrl: pdf?.URL ?? "" };
   }
   function textFromArticleXml(xml) {
-    return xml.replace(/<back[\s\S]*<\/back>/gi, " ").replace(/<ref-list[\s\S]*<\/ref-list>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))).replace(/\s+/g, " ").trim();
+    return xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))).replace(/\s+/g, " ").trim();
   }
   function previewFromCrossref(doi, work) {
     const title = work.title?.[0]?.replace(/\s+/g, " ").trim() || doi;
@@ -4422,6 +4444,12 @@ ${JSON.stringify(report)}`),
     const state = keys[publishedResultKey(review)];
     return state === "published" || state === "duplicate" ? state : "";
   }
+  function shownVerdict(criteria, modelSaid, band) {
+    const bandLabel = categoryLabel(criteria, band);
+    const modelLabel = categoryLabel(criteria, modelSaid);
+    if (!modelSaid || modelSaid === band || bandLabel === modelLabel) return bandLabel;
+    return `${bandLabel} \xB7 model said ${modelLabel}`;
+  }
   function resultCard(review) {
     const check = scoringMismatch(review);
     const criteria = criteriaForReview(review);
@@ -4437,7 +4465,7 @@ ${JSON.stringify(report)}`),
     return {
       title: review.title,
       overall: check.internal ?? rankedBoardScore(review),
-      recommendation: categoryLabel(criteria, check.shownRecommendation),
+      recommendation: shownVerdict(criteria, review.report.recommendation, check.shownRecommendation),
       summary: review.report.summary,
       mismatch: check.mismatch ? `Scoring mismatch, needs re-check. ${check.reason ?? ""}`.trim() : null,
       verdictNote: check.verdictNote,

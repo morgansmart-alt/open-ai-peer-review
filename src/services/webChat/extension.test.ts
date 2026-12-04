@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 import { webChatProvider } from "../../../extension/adapters/index.ts"
 import { CRITERION_PROFILES, readingCriteria } from "../../domain/profiles.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
-import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clickElement, composerTextMatches, confirmComposerText, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
+import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clickElement, composerTextMatches, confirmComposerText, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, freshPartAck, grokXAssistantGroups, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
 import { buildWebChatPacket } from "./packet.ts"
 import { REPLY_STABLE_MS, REPLY_TIMEOUT_MS, replySettled, runTurn, sendFollowUp } from "./runTurn.ts"
 import { acceptWebChatResult } from "./accept.ts"
@@ -1122,6 +1122,12 @@ describe("live chat composers", () => {
     expect(isPartAck("OK")).toBe(true)
     expect(isPartAck("7/18 OK")).toBe(true)
     expect(isPartAck("OK\n\nThe paper states the yield and the limit a reader can check.")).toBe(false)
+    expect(freshPartAck("OK", "OK\n\nOK")).toBe("OK")
+    expect(freshPartAck("OK", "OK")).toBe("")
+    document.body.innerHTML = `<div class="group/user">part 1</div><div class="group">OK</div><div class="group/user">part 2</div><div class="group">OK</div>`
+    const groups = grokXAssistantGroups(document, null)
+    expect(groups).toEqual(["OK"])
+    expect(isPartAck(groups[0] ?? "")).toBe(true)
   })
 
   it("joins an X analysis bubble with a later JSON bubble", () => {

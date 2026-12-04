@@ -565,23 +565,31 @@ function isUserTurn(el: Element): boolean {
   return name.includes("group/user") || name.includes("items-end")
 }
 
-function grokXTurn(doc: ParentNode, composer: Element | null): { text: string; candidate: string } {
-  const turns = queryAllDeep(doc, "div.group").filter((el) => {
+function grokXGroups(doc: ParentNode, composer: Element | null): Element[] {
+  return queryAllDeep(doc, "div").filter((el) => {
     if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false
-    return true
+    const name = classNameOf(el)
+    return /(?:^|\s)group(?:\/|\s|$)/.test(name)
   })
+}
+
+/** Assistant bubbles after the latest user turn on X. A new OK is the last one, not the join of every earlier OK. */
+export function grokXAssistantGroups(doc: ParentNode, composer: Element | null): string[] {
+  const turns = grokXGroups(doc, composer)
   let lastUser = -1
   turns.forEach((el, index) => {
     if (isUserTurn(el)) lastUser = index
   })
-  const reply = turns.filter((el, index) => index > lastUser && !isUserTurn(el))
-  if (!reply.length) return { text: "", candidate: "" }
-  const text = reply
-    .map((el) => textWithoutChips(el))
-    .map((part) => part.trim())
+  return turns
+    .filter((el, index) => index > lastUser && !isUserTurn(el))
+    .map((el) => textWithoutChips(el).trim())
     .filter(Boolean)
-    .join("\n\n")
-  return { text, candidate: "div.group" }
+}
+
+function grokXTurn(doc: ParentNode, composer: Element | null): { text: string; candidate: string } {
+  const reply = grokXAssistantGroups(doc, composer)
+  if (!reply.length) return { text: "", candidate: "" }
+  return { text: reply.join("\n\n"), candidate: "div.group" }
 }
 
 /** The latest model turn on grok.com or X, using the live page structure. */
@@ -954,9 +962,24 @@ const ACK_PATTERN = /\bRECEIVED(?:\s+(?:FILES|INSTRUCTIONS))?\s+\d+\b/i
 
 /** A short new assistant turn that accepts one paper part. "7/18 OK" counts. A previous turn's OK does not. */
 export function isPartAck(text: string): boolean {
-  const compact = text.replace(/\s+/g, " ").trim()
+  const compact = text.replace(/\s+/g, " ").replace(/\b(?:thinking|reasoning)\b/gi, "").trim()
   if (!compact || compact.length > 48) return false
   return /^(?:ok|okay)[.!]?$/i.test(compact) || /^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?$/i.test(compact)
+}
+
+/**
+ * The new OK, when X keeps the previous OK in the same read.
+ * "OK" then "OK\\n\\nOK" is a new acknowledgement. The same "OK" twice is not.
+ */
+export function freshPartAck(before: string, current: string): string {
+  if (!current || current === before) return ""
+  if (isPartAck(current)) return current.trim()
+  const added = current.startsWith(before) ? current.slice(before.length).trim() : ""
+  if (added && isPartAck(added)) return added
+  const lines = current.split(/\n/).map((line) => line.trim()).filter(Boolean)
+  const last = lines[lines.length - 1] ?? ""
+  if (isPartAck(last) && !before.trim().endsWith(last)) return last
+  return ""
 }
 
 function ackLabel(text: string): string {

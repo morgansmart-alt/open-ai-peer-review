@@ -513,10 +513,10 @@ describe("extension panel", () => {
       }),
       actions(),
     )
-    expect((document.getElementById("send-posted") as HTMLButtonElement).textContent).toBe("Send to Global Good Idea leaderboard")
-    expect((document.getElementById("send-posted") as HTMLButtonElement).disabled).toBe(false)
-    expect((document.getElementById("send-again") as HTMLButtonElement).textContent).toBe("Send to Global Good Idea leaderboard")
-    expect((document.getElementById("send-again") as HTMLButtonElement).disabled).toBe(false)
+    expect((document.getElementById("send-posted") as HTMLButtonElement).textContent).toBe("Already on board")
+    expect((document.getElementById("send-posted") as HTMLButtonElement).disabled).toBe(true)
+    expect((document.getElementById("send-again") as HTMLButtonElement).textContent).toBe("Already on board")
+    expect((document.getElementById("send-again") as HTMLButtonElement).disabled).toBe(true)
     expect((document.getElementById("send-open") as HTMLButtonElement).disabled).toBe(true)
     expect(app.textContent).toContain("Local file has no DOI or paper link, so it was not sent.")
     expect(globalGoalsSendNote([{ criterionId: "impact" }, { criterionId: "global-goals" }])).toBe("Global goals bonus included")
@@ -548,7 +548,8 @@ describe("extension panel", () => {
     const included = document.getElementById("text-page-note")
     expect(included?.textContent).toBe("Full text included (27,865 of 46,732 chars from PDF, capped)")
     expect(included?.className).toBe("note")
-    expect((document.getElementById("send-sent") as HTMLButtonElement).textContent).toBe("Send to Global Good Idea leaderboard")
+    expect((document.getElementById("send-sent") as HTMLButtonElement).textContent).toBe("Already on board")
+    expect((document.getElementById("send-sent") as HTMLButtonElement).disabled).toBe(true)
     expect(app.textContent).toContain("Global goals bonus included")
 
     const packet = packetForLocalPaper({
@@ -661,9 +662,15 @@ describe("extension panel", () => {
       }),
       actions(),
     )
-    expect((document.getElementById("send-qi") as HTMLButtonElement).textContent).toBe("Send to Global Good Idea leaderboard")
-    expect((document.getElementById("send-qi") as HTMLButtonElement).disabled).toBe(false)
-    expect((document.getElementById("send-codata") as HTMLButtonElement).textContent).toBe("Send to Global Good Idea leaderboard")
-    expect((document.getElementById("send-codata") as HTMLButtonElement).disabled).toBe(false)
+    expect((document.getElementById("send-qi") as HTMLButtonElement).textContent).toBe("Already on board")
+    expect((document.getElementById("send-qi") as HTMLButtonElement).disabled).toBe(true)
+    expect((document.getElementById("send-codata") as HTMLButtonElement).textContent).toBe("Already on board")
+    expect((document.getElementById("send-codata") as HTMLButtonElement).disabled).toBe(true)
+    const linkField = document.getElementById("publication-link") as HTMLInputElement
+    linkField.value = "https://zenodo.or"
+    const paste = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => " https://zenodo.org/records/437445 " } })
+    linkField.dispatchEvent(paste)
+    expect(linkField.value).toBe("https://zenodo.org/records/437445")
   })
 })

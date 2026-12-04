@@ -38,6 +38,8 @@ import {
   confirmComposerText,
   foldComposerText,
   liveTurnText,
+  freshPartAck,
+  grokXAssistantGroups,
   messageBlocks,
   replyAfter,
   reasoningActive,
@@ -201,6 +203,7 @@ async function waitForReply(
   beforeRegion = "",
   sentPrompt = "",
   beforeLive = "",
+  beforeGroupCount = 0,
 ): Promise<string> {
   note(hooks, label, "waiting", `Waiting for the reply: ${label}.`)
   await hooks.keepAwake?.()
@@ -221,7 +224,13 @@ async function waitForReply(
   while (Date.now() - start < timeoutMs) {
     if (hooks.aborted()) throw new TurnError("cancelled", "Cancelled. The provider tab stays open.")
     const live = liveTurnText(doc, provider.id, composer)
+    const groups = provider.id === "grok-x" ? grokXAssistantGroups(doc, composer) : []
+    const newest = groups[groups.length - 1] ?? ""
+    const grew = groups.length > beforeGroupCount
     const liveFresh = live.text && live.text !== beforeLive ? live.text : ""
+    const partAckText = sentPrompt.includes("Reply only: OK")
+      ? (grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest))
+      : ""
     const snapshot = assistantSnapshot(doc, provider.selectors.assistant, composer)
     const fromSelector = replyAfter(beforeMessages, snapshot.texts)
     const fromRegion = regionReply(doc, composer, beforeRegion, sentPrompt, expect)
@@ -250,10 +259,10 @@ async function waitForReply(
       note(hooks, label, reply ? "reading" : "waiting", `Waiting for the reply: ${label}.`, diagnostic)
       lastLog = Date.now()
     }
-    const partAck = expect === "text" && sentPrompt.includes("Reply only: OK") && isPartAck(liveFresh)
+    const partAck = expect === "text" && Boolean(partAckText)
     if (partAck) {
       partAckFor += pollMs
-      if (partAckFor >= 3_000) return liveFresh
+      if (partAckFor >= 3_000) return partAckText
     } else partAckFor = 0
     if (expect === "text" && ack && !reply && !streaming) {
       if (ack === lastAck && ackStable >= stableMs) return ack
@@ -284,9 +293,9 @@ async function waitForReply(
       if (attempt < 2) {
         note(hooks, label, "waiting", `Still waiting for a stable reply: ${label}. ${empty}`, empty)
         await hooks.keepAwake?.()
-        return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive)
+        return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive, beforeGroupCount)
       }
-      throw new TurnError("timeout", `Reply step (${label}) on ${provider.label} timed out with no reply. ${empty}.`)
+      throw new TurnError("timeout", partTimeoutMessage(label, provider.label, sentPrompt, empty))
     }
     await hooks.sleep(pollMs)
   }
@@ -300,9 +309,16 @@ async function waitForReply(
   if (attempt < 2) {
     note(hooks, label, "waiting", `Still waiting for a stable reply: ${label}. ${diagnostic}`, diagnostic)
     await hooks.keepAwake?.()
-    return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive)
+    return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, attempt + 1, beforeRegion, sentPrompt, beforeLive, beforeGroupCount)
   }
-  throw new TurnError("timeout", `Reply step (${label}) on ${provider.label} did not finish. ${diagnostic}. ${replyTimeoutReason(seen, expect)}.`)
+  throw new TurnError("timeout", partTimeoutMessage(label, provider.label, sentPrompt, `${diagnostic}. ${replyTimeoutReason(seen, expect)}`))
+}
+
+function partTimeoutMessage(label: string, provider: string, sentPrompt: string, detail: string): string {
+  if (sentPrompt.includes("Reply only: OK")) {
+    return `No new OK was seen for ${label} on ${provider}. ${detail}. Press Stop, then run the review again if a second send already failed.`
+  }
+  return `Reply step (${label}) on ${provider} timed out. ${detail}.`
 }
 
 async function waitForEnabledSubmit(doc: Document, provider: ProviderAdapter, composer: Element, hooks: TurnHooks): Promise<Element | null> {
@@ -413,14 +429,15 @@ async function sendComposerText(
     const beforeMessages = assistantMessages(doc, provider.selectors.assistant, composer)
     const beforeRegion = visibleReplyText(doc, composer)
     const beforeLive = liveTurnText(doc, provider.id, composer).text
+    const beforeGroupCount = provider.id === "grok-x" ? grokXAssistantGroups(doc, composer).length : 0
     const beforeAssistant = beforeMessages[beforeMessages.length - 1] ?? ""
     note(hooks, label, "sending", `Sending ${label}${rest ? ` part ${part}` : ""} on ${provider.label}. ${chunk.length} characters verified in the message box.`)
     const method = await commitSend(doc, provider, composer, beforeAssistant, hooks)
     note(hooks, label, "sent", `Send step on ${provider.label}. Method that sent: ${method}.`)
-    if (!rest) return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, 1, beforeRegion, chunk, beforeLive)
+    if (!rest) return waitForReply(doc, provider, beforeMessages, hooks, composer, label, expect, 1, beforeRegion, chunk, beforeLive, beforeGroupCount)
     part += 1
     pending = rest
-    await waitForReply(doc, provider, beforeMessages, hooks, composer, `${label} part ${part - 1}`, "text", 1, beforeRegion, chunk, beforeLive)
+    await waitForReply(doc, provider, beforeMessages, hooks, composer, `${label} part ${part - 1}`, "text", 1, beforeRegion, chunk, beforeLive, beforeGroupCount)
   }
   throw new TurnError("insert-miss", `The message for ${label} was empty.`)
 }
@@ -590,7 +607,12 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
       const label = step.link ? "public text link" : paperPart ? `paper part ${step.index} of ${step.total - 1}` : `part ${step.index} of ${step.total}`
       hooks.onProgress?.(`Sending ${label} on ${provider.label}. Stay on this tab.`)
       const stepHooks = paperPart
-        ? { ...sendingHooks, stepTimeoutMs: Math.min(sendingHooks.stepTimeoutMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS), stableMs: Math.min(sendingHooks.stableMs ?? 3_000, 3_000) }
+        ? {
+            ...sendingHooks,
+            stepTimeoutMs: Math.min(sendingHooks.stepTimeoutMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS),
+            replySilentMs: Math.min(sendingHooks.replySilentMs ?? PART_REPLY_TIMEOUT_MS, PART_REPLY_TIMEOUT_MS),
+            stableMs: Math.min(sendingHooks.stableMs ?? 3_000, 3_000),
+          }
         : sendingHooks
       try {
         const reply = await sendStep(doc, provider, step, stepHooks, label)

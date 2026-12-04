@@ -6,6 +6,7 @@ If you do not use a terminal, follow [INSTALL.md](../INSTALL.md). The file to do
 
 ## Changelog
 
+- 0.2.35: A new OK on X ends a paper part even when an earlier OK is still on the page, and a missed OK times out and retries once. Open Research Europe text includes the back matter. A published row's send button says Already on board. Pasting a link replaces the field. A score in the revise band still shows the model's own verdict.
 - 0.2.34: A thin or figure-only extract is refused, and an abstract-only page is not called full text. The whole paper is sent in as many parts as its length needs. The leaderboard payload records a SHA-256 of that text. The link field keeps what you type, and a new lookup clears the previous result.
 - 0.2.33: Open Research Europe uses the journal's own XML, not an opaque download id. Fetched text that does not match the title is dropped and the abstract is used. An empty physics.laws list is accepted.
 - 0.2.32: Paper parts wait for a new OK and retry once. Open Research Europe DOIs can be looked up. A figure-only PDF warns before Send. The link field is not rebuilt while a review is running.
