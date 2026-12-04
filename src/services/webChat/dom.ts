@@ -804,6 +804,33 @@ export function writeComposer(el: Element, text: string): void {
   fillComposer(el, text)
 }
 
+/** Remove an unsent AIR draft so a failed insert is not left in the box. */
+export function clearComposer(el: Element): void {
+  if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+    setControlValue(el as HTMLTextAreaElement, "")
+    return
+  }
+  clearEditable(el as HTMLElement)
+}
+
+export function insertMissMessage(actual: number, needed: number): string {
+  return `The message box held ${actual.toLocaleString("en-US")} characters against ${needed.toLocaleString("en-US")} needed. The unsent draft was cleared from the compose box.`
+}
+
+/** Try the insert up to three times. An empty box is a failed attempt, not a send. */
+export async function confirmedInsert<T extends { ok: boolean; actual: string }>(
+  read: (attempt: number) => Promise<T>,
+  needed: number,
+  times = 3,
+): Promise<(T & { ok: true; attempts: number }) | { ok: false; actual: string; attempts: number; cleared: true; message: string }> {
+  let last: T | { ok: false; actual: string } = { ok: false, actual: "" }
+  for (let attempt = 1; attempt <= times; attempt += 1) {
+    last = await read(attempt)
+    if (last.ok && last.actual.length > 0) return { ...last, ok: true, attempts: attempt }
+  }
+  return { ok: false, actual: last.actual, attempts: times, cleared: true, message: insertMissMessage(last.actual.length, needed) }
+}
+
 /**
  * Put `text` in the box, shortening from the end until the box holds that exact prefix.
  * Returns the text that was verified in the box.

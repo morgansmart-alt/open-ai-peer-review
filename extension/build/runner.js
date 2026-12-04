@@ -2592,7 +2592,7 @@ ${text.slice(end + 1)}`;
     let previous = "";
     while (rest !== previous) {
       previous = rest;
-      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "");
+      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "").replace(/^ACK AIR PART \d+\/\d+ [a-z0-9]+.*(?:\n+|$)/i, "");
     }
     return rest;
   }
@@ -3768,19 +3768,32 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
     }
     return parts;
   }
-  function paperPartMessage(index, total, text) {
-    return [`AIR PAPER PART ${index} of ${total}.`, "Reply only: OK", "", text].join("\n");
+  function partAckToken(index, total, nonce) {
+    return `ACK AIR PART ${index}/${total} ${nonce}`;
+  }
+  function paperPartMessage(index, total, text, nonce = "air") {
+    const token = partAckToken(index, total, nonce);
+    return [`AIR PAPER PART ${index} of ${total}.`, `Reply exactly: ${token}`, "You may add words around that line. Do not review yet.", "", text].join("\n");
+  }
+  function ackTokenInPrompt(prompt) {
+    return prompt.match(/ACK AIR PART \d+\/\d+ [a-z0-9]+/i)?.[0] ?? "";
+  }
+  function replyHasAckToken(text, token) {
+    if (!text || !token) return false;
+    return text.replace(/\s+/g, " ").toUpperCase().includes(token.toUpperCase());
   }
   function paperDeliveryPlan(options) {
     const paper = options.paper;
     const extracted = paper.length;
+    const nonce = options.nonce || "air";
     const partSize = messagePartSize(options.oneMessage);
     const parts = paper.length <= partSize ? paper ? [paper] : [] : paperParts(paper, partSize);
     const sent = parts.reduce((sum, part) => sum + part.length, 0);
     const combined = paper.length + options.instructions.length + 1500;
-    const acked = parts.length === 1 && sent >= extracted && extracted > 0 ? 1 : 0;
-    const notice = deliveryLine(sent, extracted, acked, parts.length);
-    if (parts.length <= 1 && combined <= options.oneMessage) {
+    const onePiece = parts.length <= 1 && combined <= options.oneMessage;
+    const acked = onePiece && sent >= extracted && extracted > 0 ? 1 : 0;
+    const notice = deliveryLine(onePiece ? sent : 0, extracted, acked, parts.length);
+    if (onePiece) {
       return {
         texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", "")],
         notice,
@@ -3792,7 +3805,7 @@ ${CAREFUL_REVIEW_ENDING}` : finalText;
     }
     return {
       texts: [
-        ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part)),
+        ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part, nonce)),
         options.prompt(options.url, options.instructions, "", "The paper text was sent in the messages above.")
       ],
       notice,
@@ -4456,6 +4469,24 @@ ${code}
     const truncated = !ok && actual.trim().length > 0 && text.startsWith(actual);
     return { ok, actual, truncated, method };
   }
+  function clearComposer(el) {
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      setControlValue(el, "");
+      return;
+    }
+    clearEditable(el);
+  }
+  function insertMissMessage(actual, needed) {
+    return `The message box held ${actual.toLocaleString("en-US")} characters against ${needed.toLocaleString("en-US")} needed. The unsent draft was cleared from the compose box.`;
+  }
+  async function confirmedInsert(read, needed, times = 3) {
+    let last = { ok: false, actual: "" };
+    for (let attempt = 1; attempt <= times; attempt += 1) {
+      last = await read(attempt);
+      if (last.ok && last.actual.length > 0) return { ...last, ok: true, attempts: attempt };
+    }
+    return { ok: false, actual: last.actual, attempts: times, cleared: true, message: insertMissMessage(last.actual.length, needed) };
+  }
   async function confirmComposerText(el, text, wait) {
     const placed = fillComposer(el, text);
     const timeoutMs = wait.timeoutMs ?? 2e3;
@@ -4787,7 +4818,10 @@ ${code}
       const newest = groups[groups.length - 1] ?? "";
       const grew = groups.length > beforeGroupCount;
       const liveFresh = live.text && live.text !== beforeLive ? live.text : "";
-      const partAckText = sentPrompt.includes("Reply only: OK") ? grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest) : "";
+      const ackToken = ackTokenInPrompt(sentPrompt);
+      const haystack = newest || liveFresh;
+      const tokenSeen = Boolean(ackToken) && replyHasAckToken(haystack, ackToken) && (grew || !replyHasAckToken(beforeLive, ackToken));
+      const partAckText = ackToken ? tokenSeen ? haystack : "" : sentPrompt.includes("Reply only: OK") ? grew && isPartAck(newest) ? newest : freshPartAck(beforeLive, live.text) || freshPartAck(beforeLive, newest) : "";
       const snapshot2 = assistantSnapshot(doc, provider.selectors.assistant, composer);
       const fromSelector2 = replyAfter(beforeMessages, snapshot2.texts);
       const fromRegion2 = regionReply(doc, composer, beforeRegion, sentPrompt, expect);
@@ -4867,7 +4901,7 @@ ${code}
     throw new TurnError("timeout", partTimeoutMessage(label, provider.label, sentPrompt, `${diagnostic}. ${replyTimeoutReason(seen, expect)}`));
   }
   function partTimeoutMessage(label, provider, sentPrompt, detail) {
-    if (sentPrompt.includes("Reply only: OK")) {
+    if (ackTokenInPrompt(sentPrompt) || sentPrompt.includes("Reply only: OK")) {
       return `No new OK was seen for ${label} on ${provider}. ${detail}. Press Stop, then run the review again if a second send already failed.`;
     }
     return `Reply step (${label}) on ${provider} timed out. ${detail}.`;
@@ -4953,16 +4987,21 @@ ${code}
     while (pending.length > 0) {
       const focused = await focusComposer(composer, hooks);
       note(hooks, label, focused ? "ready" : "waiting", focused ? `Composer focused. Inserting ${pending.length} characters.` : `Composer was not focused. Inserting ${pending.length} characters and re-reading the box.`);
-      const placed = await confirmComposerText(composer, pending, { sleep: (ms) => hooks.sleep(ms), pollMs: Math.min(hooks.pollMs ?? 50, 50), timeoutMs: 2e3 });
-      const verified = `Insert method ${placed.method}. Box holds ${placed.actual.length} raw, ${foldComposerText(placed.actual).length} normalised. Message has ${pending.length} raw, ${foldComposerText(pending).length} normalised.`;
-      note(hooks, label, placed.ok ? "verified" : "error", verified, verified);
-      if (placed.ok) hooks.onVerified?.({ label, actual: placed.actual, pending, chunk: placed.chunk });
+      const placed = await confirmedInsert(async (attempt) => {
+        if (attempt > 1) {
+          clearComposer(composer);
+          note(hooks, label, "waiting", `Insert attempt ${attempt} of 3 for ${label}.`);
+          await hooks.sleep(300);
+        }
+        return confirmComposerText(composer, pending, { sleep: (ms) => hooks.sleep(ms), pollMs: Math.min(hooks.pollMs ?? 50, 50), timeoutMs: 2e3 });
+      }, pending.length);
       if (!placed.ok) {
-        throw new TurnError(
-          "insert-miss",
-          `The message box on ${provider.label} did not hold the message for ${label}. The box has ${placed.actual.length} characters and the message has ${pending.length}.`
-        );
+        clearComposer(composer);
+        throw new TurnError("insert-miss", placed.message);
       }
+      const verified = `Insert method ${placed.method}. Box holds ${placed.actual.length} raw, ${foldComposerText(placed.actual).length} normalised. Message has ${pending.length} raw, ${foldComposerText(pending).length} normalised.`;
+      note(hooks, label, "verified", verified, verified);
+      hooks.onVerified?.({ label, actual: placed.actual, pending, chunk: placed.chunk });
       const chunk = placed.chunk;
       const rest = pending.slice(chunk.length).trim();
       const beforeMessages = assistantMessages(doc, provider.selectors.assistant, composer);
@@ -5067,11 +5106,6 @@ ${code}
       let lastChunk = "";
       const reportSent = (info) => {
         lastChunk = info.chunk;
-        if (!paperPlan || !paperText) return;
-        const sent = verifiedPaperChars(info.chunk, paperText);
-        const acked = paperPlan.parts <= 1 && sent >= paperPlan.extracted ? 1 : partsAcked;
-        notice = deliveryLine(sent, paperPlan.extracted, acked, paperPlan.parts);
-        hooks.onProgress?.(notice);
       };
       const sendingHooks = { ...hooks, onVerified: reportSent };
       let planned = planDelivery(activePacket, providerForPlan);
@@ -5125,8 +5159,9 @@ ${code}
       for (let index = 0; index < steps.length; index += 1) {
         const step = steps[index];
         if (!step) continue;
-        const paperPart2 = step.text.includes("Reply only: OK");
-        const label = step.link ? "public text link" : paperPart2 ? `paper part ${step.index} of ${step.total - 1}` : `part ${step.index} of ${step.total}`;
+        const ackToken = ackTokenInPrompt(step.text);
+        const paperPart2 = Boolean(ackToken);
+        const label = step.link ? "public text link" : paperPart2 && paperPlan ? `paper part ${partsAcked + 1} of ${paperPlan.parts}` : `part ${step.index} of ${step.total}`;
         hooks.onProgress?.(`Sending ${label} on ${provider.label}. Stay on this tab.`);
         const stepHooks = paperPart2 ? {
           ...sendingHooks,
@@ -5153,8 +5188,8 @@ ${code}
             index = -1;
             continue;
           }
-          if (paperPart2 && !isPartAck(reply)) {
-            throw new TurnError("timeout", `Paper part ${step.index} was not acknowledged.`);
+          if (paperPart2 && !replyHasAckToken(reply, ackToken)) {
+            throw new TurnError("timeout", `Paper part ${partsAcked + 1} of ${paperPlan?.parts ?? step.total} was not acknowledged.`);
           }
           if (paperPart2 && paperPlan) {
             const partChars = paperPlan.partChars[partsAcked] ?? 0;
@@ -5164,10 +5199,13 @@ ${code}
             hooks.onProgress?.(notice);
           }
           if (step.final) {
-            if (paperPlan && paperPlan.parts <= 1 && partsAcked === 0) {
-              charsSent = lastChunk ? verifiedPaperChars(lastChunk, paperText) : paperPlan.sent;
-              partsAcked = charsSent >= paperPlan.extracted ? 1 : 0;
-              notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, 1);
+            if (paperPlan && paperPlan.parts === 1 && partsAcked === 0) {
+              const covered = lastChunk ? verifiedPaperChars(lastChunk, paperText) : 0;
+              if (covered >= paperPlan.extracted) {
+                charsSent = paperPlan.extracted;
+                partsAcked = 1;
+                notice = deliveryLine(charsSent, paperPlan.extracted, partsAcked, paperPlan.parts);
+              }
             }
             if (!paperPlan && charsSent === 0) {
               const pasted = activePacket.files.map((file) => file.text).join("\n\n");

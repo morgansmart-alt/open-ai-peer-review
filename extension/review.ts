@@ -152,6 +152,17 @@ function paint(): void {
         link = next
         publication = null
         textStatus = ""
+        hideResult = true
+        pendingPaper = null
+        stepLog = []
+        status = ""
+        error = ""
+        document.getElementById("publication-preview")?.remove()
+        document.getElementById("step-log")?.replaceChildren()
+        const review = document.getElementById("review")
+        if (review instanceof HTMLButtonElement && !file) review.disabled = true
+        const statusEl = document.getElementById("status")
+        if (statusEl) statusEl.textContent = ""
         if (!focused) return
         if (field instanceof HTMLInputElement && field.value !== next && /^(?:https?:\/\/){2,}/i.test(value)) {
           const caret = field.selectionStart ?? next.length

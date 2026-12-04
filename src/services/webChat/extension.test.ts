@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 import { webChatProvider } from "../../../extension/adapters/index.ts"
 import { CRITERION_PROFILES, readingCriteria } from "../../domain/profiles.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
-import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clickElement, composerTextMatches, confirmComposerText, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, freshPartAck, grokXAssistantGroups, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
+import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clearComposer, clickElement, composerTextMatches, confirmComposerText, confirmedInsert, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, freshPartAck, grokXAssistantGroups, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
 import { buildWebChatPacket } from "./packet.ts"
 import { REPLY_STABLE_MS, REPLY_TIMEOUT_MS, replySettled, runTurn, sendFollowUp } from "./runTurn.ts"
 import { acceptWebChatResult } from "./accept.ts"
@@ -1118,7 +1118,7 @@ describe("live chat composers", () => {
     expect(isIgnoredRegion(svg)).toBe(true)
   })
 
-  it("accepts a new OK and ignores a previous one", () => {
+  it("accepts a new OK and ignores a previous one", async () => {
     expect(isPartAck("OK")).toBe(true)
     expect(isPartAck("7/18 OK")).toBe(true)
     expect(isPartAck("OK\n\nThe paper states the yield and the limit a reader can check.")).toBe(false)
@@ -1128,6 +1128,21 @@ describe("live chat composers", () => {
     const groups = grokXAssistantGroups(document, null)
     expect(groups).toEqual(["OK"])
     expect(isPartAck(groups[0] ?? "")).toBe(true)
+    const retried = await confirmedInsert(async (attempt) => ({ ok: attempt > 1, actual: attempt > 1 ? "paper text" : "" }), 79239)
+    expect(retried.ok).toBe(true)
+    if (retried.ok) expect(retried.attempts).toBe(2)
+    const empty = await confirmedInsert(async () => ({ ok: false, actual: "" }), 79239)
+    expect(empty.ok).toBe(false)
+    if (!empty.ok) {
+      expect(empty.cleared).toBe(true)
+      expect(empty.message).toContain("0")
+      expect(empty.message).toContain("79,239")
+      expect(empty.message).toContain("cleared")
+    }
+    const box = document.createElement("textarea")
+    box.value = "AIR PAPER PART left in the box"
+    clearComposer(box)
+    expect(box.value).toBe("")
   })
 
   it("joins an X analysis bubble with a later JSON bubble", () => {

@@ -2605,7 +2605,7 @@ ${text2.slice(end + 1)}`;
     let previous = "";
     while (rest !== previous) {
       previous = rest;
-      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "");
+      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "").replace(/^ACK AIR PART \d+\/\d+ [a-z0-9]+.*(?:\n+|$)/i, "");
     }
     return rest;
   }
@@ -4892,6 +4892,17 @@ ${JSON.stringify(report)}`),
           link = next;
           publication = null;
           textStatus = "";
+          hideResult = true;
+          pendingPaper = null;
+          stepLog = [];
+          status = "";
+          error = "";
+          document.getElementById("publication-preview")?.remove();
+          document.getElementById("step-log")?.replaceChildren();
+          const review = document.getElementById("review");
+          if (review instanceof HTMLButtonElement && !file) review.disabled = true;
+          const statusEl = document.getElementById("status");
+          if (statusEl) statusEl.textContent = "";
           if (!focused2) return;
           if (field2 instanceof HTMLInputElement && field2.value !== next && /^(?:https?:\/\/){2,}/i.test(value)) {
             const caret = field2.selectionStart ?? next.length;

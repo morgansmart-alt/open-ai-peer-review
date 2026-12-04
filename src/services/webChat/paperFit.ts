@@ -144,8 +144,24 @@ export function omissionNote(omitted: string[]): string {
   return `AIR did not send these sections: ${omitted.join("; ")}. Do not penalise the paper for a section AIR cut. Score only the text you were given.`
 }
 
-export function paperPartMessage(index: number, total: number, text: string): string {
-  return [`AIR PAPER PART ${index} of ${total}.`, "Reply only: OK", "", text].join("\n")
+/** A token no earlier OK can satisfy. Grok may add words around it. */
+export function partAckToken(index: number, total: number, nonce: string): string {
+  return `ACK AIR PART ${index}/${total} ${nonce}`
+}
+
+export function paperPartMessage(index: number, total: number, text: string, nonce = "air"): string {
+  const token = partAckToken(index, total, nonce)
+  return [`AIR PAPER PART ${index} of ${total}.`, `Reply exactly: ${token}`, "You may add words around that line. Do not review yet.", "", text].join("\n")
+}
+
+export function ackTokenInPrompt(prompt: string): string {
+  return prompt.match(/ACK AIR PART \d+\/\d+ [a-z0-9]+/i)?.[0] ?? ""
+}
+
+/** True when this reply contains the part's own token, with or without extra words. */
+export function replyHasAckToken(text: string, token: string): boolean {
+  if (!text || !token) return false
+  return text.replace(/\s+/g, " ").toUpperCase().includes(token.toUpperCase())
 }
 
 export interface PaperDelivery {
@@ -166,16 +182,19 @@ export function paperDeliveryPlan(options: {
   sourceChars: number
   oneMessage: number
   prompt: (url: string, instructions: string, paper?: string, note?: string) => string
+  nonce?: string
 }): PaperDelivery {
   const paper = options.paper
   const extracted = paper.length
+  const nonce = options.nonce || "air"
   const partSize = messagePartSize(options.oneMessage)
   const parts = paper.length <= partSize ? (paper ? [paper] : []) : paperParts(paper, partSize)
   const sent = parts.reduce((sum, part) => sum + part.length, 0)
   const combined = paper.length + options.instructions.length + 1_500
-  const acked = parts.length === 1 && sent >= extracted && extracted > 0 ? 1 : 0
-  const notice = deliveryLine(sent, extracted, acked, parts.length)
-  if (parts.length <= 1 && combined <= options.oneMessage) {
+  const onePiece = parts.length <= 1 && combined <= options.oneMessage
+  const acked = onePiece && sent >= extracted && extracted > 0 ? 1 : 0
+  const notice = deliveryLine(onePiece ? sent : 0, extracted, acked, parts.length)
+  if (onePiece) {
     return {
       texts: [options.prompt(options.url, options.instructions, parts[0] ?? "", "")],
       notice,
@@ -187,7 +206,7 @@ export function paperDeliveryPlan(options: {
   }
   return {
     texts: [
-      ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part)),
+      ...parts.map((part, index) => paperPartMessage(index + 1, parts.length, part, nonce)),
       options.prompt(options.url, options.instructions, "", "The paper text was sent in the messages above."),
     ],
     notice,
