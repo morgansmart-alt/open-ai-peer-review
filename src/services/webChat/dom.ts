@@ -294,7 +294,28 @@ export function diagnose(root: ParentNode, provider: ProviderAdapter): PageDiagn
   return "selector-miss"
 }
 
+/** A code block, including one X draws in a horizontal scroller. The full source is its textContent. */
+export function isScrolledCodeBlock(el: Element): boolean {
+  if (el.tagName === "PRE") return true
+  const cls = el.getAttribute("class") ?? ""
+  if (el.tagName === "CODE" && /language-|hljs|code-block/.test(cls)) return true
+  if (/code-block|hljs|language-/.test(cls)) return true
+  if (!/overflow-x|overflow-auto/.test(cls)) return false
+  const source = el.textContent ?? ""
+  return Boolean(el.querySelector("pre, code")) || /^\s*[{[]/.test(source)
+}
+
+function fullCodeText(el: Element): string {
+  return (el.textContent ?? "").replace(/\u00a0/g, " ").trim()
+}
+
 function elementText(el: Element): string {
+  if (isScrolledCodeBlock(el)) return fullCodeText(el)
+  try {
+    if (el.querySelector("pre, code, [class*='overflow-x'], [class*='code-block']")) return textWithoutChips(el)
+  } catch {
+    // A fragment with no querySelector still has its own text.
+  }
   const element = el as HTMLElement
   const text = typeof element.innerText === "string" && element.innerText.trim() ? element.innerText : (el.textContent ?? "")
   return text.trim()
@@ -522,9 +543,7 @@ function skipChip(el: Element): boolean {
 }
 
 function isRenderedCodeBlock(el: Element): boolean {
-  if (el.tagName === "PRE") return true
-  const cls = el.getAttribute("class") ?? ""
-  return el.tagName === "CODE" && /language-|hljs|code-block/.test(cls)
+  return isScrolledCodeBlock(el)
 }
 
 /** Visible reply text with citation anchors and chrome buttons left out. A rendered code block is written back as a fenced json block. */

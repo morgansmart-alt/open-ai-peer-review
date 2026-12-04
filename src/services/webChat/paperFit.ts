@@ -164,6 +164,34 @@ export function replyHasAckToken(text: string, token: string): boolean {
   return text.replace(/\s+/g, " ").toUpperCase().includes(token.toUpperCase())
 }
 
+/** The part number written into an AIR paper-part prompt. */
+export function partIndexFromPrompt(prompt: string): { index: number; total: number } | null {
+  const match = prompt.match(/ACK AIR PART (\d+)\/(\d+)/i) || prompt.match(/AIR PAPER PART (\d+) of (\d+)/i)
+  if (!match?.[1] || !match[2]) return null
+  const index = Number(match[1])
+  const total = Number(match[2])
+  if (!index || !total) return null
+  return { index, total }
+}
+
+/**
+ * A part is acknowledged when the reply names that part.
+ * The exact token counts, and so does `RECEIVED n` or an `ACK` that names the same n.
+ * Extra words are allowed. A bare OK, or an acknowledgement of a different part, does not count.
+ */
+export function replyAcksPart(text: string, index: number, total: number, token: string): boolean {
+  if (replyHasAckToken(text, token)) return true
+  const compact = text.replace(/\s+/g, " ").trim()
+  if (!compact || !index) return false
+  const received = compact.match(/\bRECEIVED(?:\s+(?:FILES|INSTRUCTIONS))?\s+(\d+)\b/i)
+  if (received && Number(received[1]) === index) return true
+  const named = compact.match(/\bACK(?:\s+AIR)?(?:\s+PART)?\s+(\d+)(?:\s*\/\s*(\d+))?\b/i)
+  if (named && Number(named[1]) === index && (!named[2] || Number(named[2]) === total)) return true
+  const fraction = compact.match(/\b(\d+)\s*\/\s*(\d+)\s+ACK\b/i)
+  if (fraction && Number(fraction[1]) === index && Number(fraction[2]) === total) return true
+  return false
+}
+
 export interface PaperDelivery {
   texts: string[]
   notice: string

@@ -2605,7 +2605,7 @@ ${text2.slice(end + 1)}`;
     let previous = "";
     while (rest !== previous) {
       previous = rest;
-      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "").replace(/^ACK AIR PART \d+\/\d+ [a-z0-9]+.*(?:\n+|$)/i, "");
+      rest = rest.replace(/^(?:ok|okay)[.!]?(?:\s+\d+\s*\/\s*\d+)?\s*(?:\n+|$)/i, "").replace(/^\d+\s*\/\s*\d+\s+(?:ok|okay)[.!]?\s*(?:\n+|$)/i, "").replace(/^ACK AIR PART \d+\/\d+ [a-z0-9]+.*(?:\n+|$)/i, "").replace(/^RECEIVED(?:\s+(?:FILES|INSTRUCTIONS))?\s+\d+.*(?:\n+|$)/i, "");
     }
     return rest;
   }

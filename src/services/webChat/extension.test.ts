@@ -7,6 +7,8 @@ import { CRITERION_PROFILES, readingCriteria } from "../../domain/profiles.ts"
 import { officialCriteria } from "../../domain/officialCriteria.ts"
 import { ackReply, assistantText, attachmentReady, chooseReplyBlock, clearComposer, clickElement, composerTextMatches, confirmComposerText, confirmedInsert, describeButtons, describeCandidates, diagnose, elementId, fillComposer, findComposer, findSubmit, freshPartAck, grokXAssistantGroups, heldPrefix, isIgnoredRegion, isPartAck, isPromptEcho, liveTurnText, messageBlocks, placeComposerText, reasoningActive, reviewJsonBlock, reviewJsonOnPage, stopControlActive, submitOnce, writeComposer } from "./dom.ts"
 import { buildWebChatPacket } from "./packet.ts"
+import { GROK_X_MESSAGE_CHARS, messagePartSize, plannedPartCount } from "./paperFit.ts"
+import { textFromArticleXml } from "./publication.ts"
 import { REPLY_STABLE_MS, REPLY_TIMEOUT_MS, replySettled, runTurn, sendFollowUp } from "./runTurn.ts"
 import { acceptWebChatResult } from "./accept.ts"
 import { parseModelJson, reviewAnalysis, settleChatJson } from "../jsonText.ts"
@@ -1432,5 +1434,185 @@ describe("live chat composers", () => {
       "review",
       "json",
     )).rejects.toThrow(/did not finish|timed out/)
+  })
+
+  it("counts an Open Research Europe XML paper by the parts that were sent", async () => {
+    const title = "Hidden processing drivers of thermoelectric performance in tetrahedrites"
+    const reference = "Smith 2019 thermoelectric reference that must be kept."
+    const unit = "The body measures the thermoelectric figure of merit. "
+    const wrap = (body: string) =>
+      `<article><front><article-title>${title}</article-title></front><body><p>${body}</p></body><back><ref-list><ref>${reference}</ref></ref-list></back></article>`
+    const target = 109_405
+    let body = unit.repeat(Math.ceil(target / unit.length) + 2)
+    let text = textFromArticleXml(wrap(body))
+    while (text.length > target) {
+      body = body.slice(0, -1)
+      text = textFromArticleXml(wrap(body))
+    }
+    while (text.length < target) {
+      body += "x"
+      text = textFromArticleXml(wrap(body))
+    }
+    expect(text.length).toBe(109_405)
+    expect(text).toContain(title)
+    expect(text).toContain(reference)
+    const parts = plannedPartCount(text.length, messagePartSize(GROK_X_MESSAGE_CHARS))
+    expect(parts).toBe(2)
+    document.body.innerHTML = `<main>
+      <textarea id="box" aria-label="Ask anything"></textarea>
+      <button id="send" type="button" aria-label="Send">Send</button>
+      <div id="thread"></div>
+    </main>`
+    const provider = webChatProvider("grok-x")
+    if (!provider) throw new Error("missing grok-x")
+    expect(provider.fileUpload).toBe(true)
+    const sent: string[] = []
+    const progress: string[] = []
+    document.getElementById("send")?.addEventListener("click", () => {
+      const box = document.getElementById("box") as HTMLTextAreaElement
+      const value = box.value
+      sent.push(value)
+      box.value = ""
+      const part = value.match(/ACK AIR PART (\d+)\/(\d+)/i)
+      const answer = !part ? '{"overallScore":75.8}' : part[1] === "2" ? "Got it. ACK 2" : `RECEIVED ${part[1]}`
+      document.getElementById("thread")?.insertAdjacentHTML(
+        "beforeend",
+        `<div class="group/user flex flex-col items-end"><div>paper</div></div><div class="group flex flex-col items-start"><div class="whitespace-normal">${answer}</div></div>`,
+      )
+    })
+    const packet = buildWebChatPacket({
+      requestId: "ore-tetrahedrites",
+      providerId: "grok-x",
+      criteria: officialCriteria,
+      record: { ...record, id: "local-file", doi: "10.12688/openreseurope.24147.2", title, htmlUrl: "https://open-research-europe.ec.europa.eu/articles/6-221/v2" },
+      documents: [{ filename: "article.txt", text }],
+    })
+    const result = await runTurn(document, provider, packet, {
+      aborted: () => false,
+      sleep: async () => undefined,
+      pollMs: 1_000,
+      stableMs: 0,
+      stepTimeoutMs: 20_000,
+      replyStartTimeoutMs: 5_000,
+      submitStableMs: 0,
+      submitReadyMs: 0,
+      sendVerifyMs: 0,
+      onProgress: (message) => progress.push(message),
+    })
+    expect(sent.some((message) => message.includes(reference))).toBe(true)
+    expect(sent.some((message) => message.includes("ACK AIR PART 1/2"))).toBe(true)
+    expect(sent.some((message) => message.includes("ACK AIR PART 2/2"))).toBe(true)
+    expect(progress.some((message) => /part 1 of 1/.test(message))).toBe(false)
+    expect(progress.some((message) => message.includes("paper part 1 of 2"))).toBe(true)
+    expect(progress.some((message) => message.includes("paper part 2 of 2"))).toBe(true)
+    expect(progress.some((message) => message.includes("0/1 parts"))).toBe(false)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.notice).toBe("sent 109,405 of 109,405 chars, 2/2 parts")
+    expect(result.textChars).toBe(109_405)
+    expect(result.textExtracted).toBe(109_405)
+    expect(result.textParts).toBe(2)
+    expect(result.textPartsAcked).toBe(2)
+  })
+
+  it("finishes a score when the JSON is stable even if Thinking is still on the page", async () => {
+    document.body.innerHTML = `<main>
+      <textarea id="box" aria-label="Ask anything"></textarea>
+      <button id="send" type="button" aria-label="Send">Send</button>
+      <div role="status" id="think">Thinking</div>
+      <div class="group"><div class="whitespace-normal" id="reply"></div></div>
+    </main>`
+    const provider = webChatProvider("grok-x")
+    if (!provider) throw new Error("missing grok-x")
+    const sheet = '{"overallScore":75.8,"summary":"The tetrahedrite record states the figure of merit and the processing limit a reader can check."}'
+    document.getElementById("send")?.addEventListener("click", () => {
+      ;(document.getElementById("box") as HTMLTextAreaElement).value = ""
+      document.getElementById("reply")!.textContent = sheet
+    })
+    const started = Date.now()
+    const returned = await sendFollowUp(
+      document,
+      provider,
+      "Score this paper and return JSON.",
+      {
+        aborted: () => false,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        pollMs: 10,
+        stableMs: 40,
+        stuckThinkingMs: 5_000,
+        stepTimeoutMs: 5_000,
+        replyStartTimeoutMs: 400,
+        submitStableMs: 0,
+        submitReadyMs: 20,
+        sendVerifyMs: 20,
+      },
+      "part 3 of 3",
+      "json",
+    )
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(reasoningActive(document)).toBe(true)
+    expect(returned).toContain('"overallScore":75.8')
+  })
+
+  it("stops waiting on a stuck Thinking indicator and says to run the review again", async () => {
+    document.body.innerHTML = `<main>
+      <textarea id="box" aria-label="Ask anything"></textarea>
+      <button id="send" type="button" aria-label="Send">Send</button>
+      <div role="status">Thinking</div>
+      <div class="group"><div class="whitespace-normal" id="reply"></div></div>
+    </main>`
+    const provider = webChatProvider("grok-x")
+    if (!provider) throw new Error("missing grok-x")
+    document.getElementById("send")?.addEventListener("click", () => {
+      ;(document.getElementById("box") as HTMLTextAreaElement).value = ""
+      document.getElementById("reply")!.textContent = "The review is written out in prose and then the page keeps its Thinking label."
+    })
+    const started = Date.now()
+    await expect(
+      sendFollowUp(
+        document,
+        provider,
+        "Score this paper and return JSON.",
+        {
+          aborted: () => false,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          pollMs: 10,
+          stableMs: 20,
+          stuckThinkingMs: 50,
+          stepTimeoutMs: 5_000,
+          replyStartTimeoutMs: 400,
+          submitStableMs: 0,
+          submitReadyMs: 20,
+          sendVerifyMs: 20,
+        },
+        "part 3 of 3",
+        "json",
+      ),
+    ).rejects.toThrow(/Thinking indicator was still showing[\s\S]*run the review again/)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it("reads the full text of a horizontally scrolled code block", () => {
+    const full = JSON.stringify({
+      summary: "The tetrahedrite record states the figure of merit and the processing limit a reader can check.",
+      overallScore: 75.8,
+    })
+    const visible = "figure of merit and the processing"
+    expect(parseModelJson(visible).ok).toBe(false)
+    document.body.innerHTML = `<div class="group flex flex-col items-start" data-testid="grokResponse"><div class="overflow-x-auto" id="code"></div></div>`
+    const code = document.getElementById("code")
+    if (!code) throw new Error("missing code")
+    code.append(document.createTextNode(visible))
+    Object.defineProperty(code, "innerText", { get: () => visible })
+    Object.defineProperty(code, "textContent", { get: () => full })
+    const live = liveTurnText(document, "grok-x", document.createElement("textarea"))
+    expect(live.text).toContain('"overallScore":75.8')
+    expect(live.text).not.toBe(visible)
+    const parsed = parseModelJson(live.text)
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(parsed.value).toMatchObject({ overallScore: 75.8 })
+    const provider = webChatProvider("grok-x")
+    if (!provider) throw new Error("missing grok-x")
+    expect(assistantText(document, provider.selectors.assistant, null)).toContain('"overallScore":75.8')
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ackTokenInPrompt, fitPaperText, GROK_X_MESSAGE_CHARS, messagePartSize, omissionNote, packTextPage, paperDeliveryPlan, paperPartMessage, paperParts, plannedPartCount, replyHasAckToken } from "./paperFit.ts"
+import { ackTokenInPrompt, fitPaperText, GROK_X_MESSAGE_CHARS, messagePartSize, omissionNote, packTextPage, paperDeliveryPlan, paperPartMessage, paperParts, partAckToken, plannedPartCount, replyAcksPart, replyHasAckToken } from "./paperFit.ts"
 import { linkReadingPrompt } from "./paperText.ts"
 import { thinExtract } from "./standalone.ts"
 
@@ -95,5 +95,19 @@ describe("long paper text", () => {
     expect(GROK_X_MESSAGE_CHARS).toBeLessThan(100_000)
     expect(thinExtract("axis kWh label ".repeat(20), 8)).toBe(true)
     expect(thinExtract("A full page of prose. ".repeat(400), 8)).toBe(false)
+  })
+
+  it("accepts RECEIVED n and ACK variants only for the part that was asked", () => {
+    const token = partAckToken(2, 6, "n4")
+    expect(replyAcksPart("RECEIVED 2", 2, 6, token)).toBe(true)
+    expect(replyAcksPart("Received 2. I have that part and will wait.", 2, 6, token)).toBe(true)
+    expect(replyAcksPart("RECEIVED FILES 2", 2, 6, token)).toBe(true)
+    expect(replyAcksPart("ACK 2", 2, 6, token)).toBe(true)
+    expect(replyAcksPart("ack part 2/6, stored.", 2, 6, token)).toBe(true)
+    expect(replyAcksPart(`Noted. ${token}. Waiting for the next part.`, 2, 6, token)).toBe(true)
+    expect(replyAcksPart("RECEIVED 1", 2, 6, token)).toBe(false)
+    expect(replyAcksPart("ACK 6", 2, 6, token)).toBe(false)
+    expect(replyAcksPart("ACK 2/5", 2, 6, token)).toBe(false)
+    expect(replyAcksPart("OK", 2, 6, token)).toBe(false)
   })
 })

@@ -1,9 +1,9 @@
 import type { ProviderAdapter } from "../../../extension/adapters/index.ts"
-import { planDelivery, type DeliveryStep } from "./deliver.ts"
+import { planDelivery, sourceBanner, type DeliveryStep } from "./deliver.ts"
 import { sha256Hex } from "../hash.ts"
 import { assessPaperBody, deliveryComplete, deliveryLine, serverShorterWarning, THIN_BODY_MESSAGE, verifiedPaperChars } from "./paperBody.ts"
 import { FETCHED_TEXT_MISMATCH, shouldUseFetchedText } from "./publication.ts"
-import { ackTokenInPrompt, GROK_X_MESSAGE_CHARS, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, replyHasAckToken, type PaperDelivery } from "./paperFit.ts"
+import { ackTokenInPrompt, GROK_X_MESSAGE_CHARS, messagePartSize, PART_REPLY_TIMEOUT_MS, paperDeliveryPlan, partIndexFromPrompt, replyAcksPart, type PaperDelivery } from "./paperFit.ts"
 import {
   choosePaperTextPage,
   couldNotReadPaper,
@@ -79,6 +79,8 @@ export interface TurnHooks {
   sendVerifyMs?: number
   /** How long an empty reply may last before a clear error and a re-poll. */
   replySilentMs?: number
+  /** How long a reply may sit unchanged under a leftover Thinking label before AIR stops. */
+  stuckThinkingMs?: number
   /** Probe the public text page. Absent means a normal fetch. */
   loadTextPage?(url: string): Promise<{ status: number; body: string; total?: number }>
   /** Bring the chat tab forward so a background tab does not freeze the reply wait. */
@@ -137,8 +139,30 @@ export type ReplyExpect = "json" | "text"
 
 /** A thinking reply can run for many minutes. One step waits this long. */
 export const REPLY_TIMEOUT_MS = 10 * 60 * 1000
-/** The reply must sit still this long, with no Thinking indicator, before it is read. */
+/** The reply must sit still this long before it is read. A finished score is not blocked by a leftover Thinking label. */
 export const REPLY_STABLE_MS = 20_000
+/** After the reply text stops changing, a Thinking label that never clears ends the wait. */
+export const STUCK_THINKING_MS = 90_000
+
+export function stuckThinkingMessage(label: string, provider: string): string {
+  return `Reply step (${label}) on ${provider} timed out. The reply stopped changing, but a Thinking indicator was still showing. Press Stop, then run the review again.`
+}
+
+function oneMessageLimit(provider: ProviderAdapter): number {
+  return provider.id === "grok-x" ? Math.min(provider.pasteLimit, GROK_X_MESSAGE_CHARS) : provider.pasteLimit
+}
+
+function stepsFromPlan(plan: PaperDelivery, banner = ""): DeliveryStep[] {
+  return plan.texts.map((text, index, all) => ({
+    kind: "paste" as const,
+    text: banner.trim() && !text.includes("This version:") ? `${banner}\n\n${text}` : text,
+    files: [],
+    index: index + 1,
+    total: all.length,
+    final: index === all.length - 1,
+    link: index === all.length - 1,
+  }))
+}
 
 /** A reply is ready only after the text has been still for the full gate and the stop control is gone. */
 export function replySettled(quietMs: number, stableMs: number, streaming: boolean, hasReply: boolean): boolean {
@@ -214,6 +238,7 @@ async function waitForReply(
   const timeoutMs = hooks.stepTimeoutMs ?? REPLY_TIMEOUT_MS
   const silentMs = hooks.replySilentMs ?? REPLY_TIMEOUT_MS
   const startLimit = hooks.replyStartTimeoutMs ?? 20_000
+  const stuckMs = hooks.stuckThinkingMs ?? STUCK_THINKING_MS
   const start = Date.now()
   let lastReply = ""
   let lastAck = ""
@@ -231,8 +256,10 @@ async function waitForReply(
     const grew = groups.length > beforeGroupCount
     const liveFresh = live.text && live.text !== beforeLive ? live.text : ""
     const ackToken = ackTokenInPrompt(sentPrompt)
+    const part = ackToken ? partIndexFromPrompt(sentPrompt) : null
     const haystack = newest || liveFresh
-    const tokenSeen = Boolean(ackToken) && replyHasAckToken(haystack, ackToken) && (grew || !replyHasAckToken(beforeLive, ackToken))
+    const acksThisPart = (text: string) => Boolean(part && ackToken && replyAcksPart(text, part.index, part.total, ackToken))
+    const tokenSeen = acksThisPart(haystack) && (grew || !acksThisPart(beforeLive))
     const partAckText = ackToken
       ? (tokenSeen ? haystack : "")
       : sentPrompt.includes("Reply only: OK")
@@ -259,9 +286,9 @@ async function waitForReply(
     if (reply || ack) started = true
     const changed = reply !== lastReply
     if (changed) lastReply = reply
-    if (changed || streaming || lastChange === null) lastChange = Date.now()
+    if (changed || lastChange === null) lastChange = Date.now()
     const quietFor = Date.now() - lastChange
-    const diagnostic = `${replyDiagnostic(selector, reply.length, changed ? Date.now() : lastChange, changed || streaming ? 0 : quietFor, stableMs, stopping)}${thinking ? ", thinking" : ""}`
+    const diagnostic = `${replyDiagnostic(selector, reply.length, changed ? Date.now() : lastChange, quietFor, stableMs, stopping)}${thinking ? ", thinking" : ""}`
     if (changed || Date.now() - lastLog >= 3_000) {
       note(hooks, label, reply ? "reading" : "waiting", `Waiting for the reply: ${label}.`, diagnostic)
       lastLog = Date.now()
@@ -289,6 +316,11 @@ async function waitForReply(
         )
       }
     }
+    const jsonReady = expect === "json" && Boolean(reviewJsonBlock(reply)) && !changed && quietFor >= stableMs
+    if (jsonReady) return reply
+    if (thinking && reply && !changed && quietFor >= stuckMs && !reviewJsonBlock(reply)) {
+      throw new TurnError("timeout", stuckThinkingMessage(label, provider.label))
+    }
     const settled = replySettled(quietFor, stableMs, streaming, Boolean(reply) && !changed)
     if (settled) {
       if (expect === "text") return reply
@@ -313,6 +345,8 @@ async function waitForReply(
   const reply = picked.text
   const seen = fromSelector || fromRegion.text || reply
   const diagnostic = replyDiagnostic(picked.candidate || (fromSelector ? snapshot.selector : ""), reply.length || seen.length, lastChange)
+  if (expect === "json" && reviewJsonBlock(seen)) return seen
+  if (reasoningActive(doc) && seen) throw new TurnError("timeout", stuckThinkingMessage(label, provider.label))
   if (attempt < 2) {
     note(hooks, label, "waiting", `Still waiting for a stable reply: ${label}. ${diagnostic}`, diagnostic)
     await hooks.keepAwake?.()
@@ -560,8 +594,8 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
     }
     const sendingHooks = { ...hooks, onVerified: reportSent }
     let planned = planDelivery(activePacket, providerForPlan)
-    if (planned.warning) hooks.onProgress?.(planned.warning)
     let steps = planned.steps
+    let replacedPlan = false
     if (fetchedPaper && activePacket.textUrl) {
       const panelLine = fullTextPanelLine(fetchedPaper)
       if (panelLine.startsWith(THIN_BODY_MESSAGE)) return { ok: false, code: "thin-text", message: panelLine }
@@ -570,7 +604,6 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
         hooks.onProgress?.(notice)
         steps = steps.map((step) => (step.link ? { ...step, text: withFullTextUnavailable(linkReadingPrompt(activePacket.textUrl ?? "", activePacket.instructions)) } : step))
       } else {
-        const oneMessage = provider.id === "grok-x" ? Math.min(provider.pasteLimit, GROK_X_MESSAGE_CHARS) : provider.pasteLimit
         const reviewed = paperForReviewer(fetchedPaper)
         paperText = reviewed
         paperPlan = paperDeliveryPlan({
@@ -578,30 +611,38 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           instructions: activePacket.instructions,
           paper: reviewed,
           sourceChars: reviewed.length,
-          oneMessage,
+          oneMessage: oneMessageLimit(provider),
           prompt: linkReadingPrompt,
         })
         const shorter = activePacket.localExtractChars ? serverShorterWarning(reviewed.length, activePacket.localExtractChars) : ""
         notice = [paperPlan.notice, shorter].filter(Boolean).join(" ")
         hooks.onProgress?.(notice)
-        const texts = paperPlan.texts
-        steps = texts.map((text, index) => ({
-          kind: "paste" as const,
-          text,
-          files: [],
-          index: index + 1,
-          total: texts.length,
-          final: index === texts.length - 1,
-          link: index === texts.length - 1,
-        }))
+        steps = stepsFromPlan(paperPlan)
+        replacedPlan = true
       }
     } else if (!activePacket.textUrl) {
       const pasted = activePacket.files.map((file) => file.text).join("\n\n")
-      if (pasted.trim()) {
+      const oneMessage = oneMessageLimit(providerForPlan)
+      if (pasted.length > messagePartSize(oneMessage)) {
+        paperText = pasted
+        paperPlan = paperDeliveryPlan({
+          url: "",
+          instructions: activePacket.instructions,
+          paper: pasted,
+          sourceChars: pasted.length,
+          oneMessage,
+          prompt: linkReadingPrompt,
+        })
+        notice = paperPlan.notice
+        hooks.onProgress?.(notice)
+        steps = stepsFromPlan(paperPlan, sourceBanner(activePacket.instructions))
+        replacedPlan = true
+      } else if (pasted.trim()) {
         notice = deliveryLine(pasted.length, pasted.length, 0, 1)
         hooks.onProgress?.(notice)
       }
     }
+    if (!replacedPlan && planned.warning) hooks.onProgress?.(planned.warning)
     let fellBack = false
     let linkFellBack = false
     let partRetry = false
@@ -645,7 +686,8 @@ export async function runTurn(doc: Document, provider: ProviderAdapter, packet: 
           index = -1
           continue
         }
-        if (paperPart && !replyHasAckToken(reply, ackToken)) {
+        const partMeta = partIndexFromPrompt(step.text)
+        if (paperPart && partMeta && !replyAcksPart(reply, partMeta.index, partMeta.total, ackToken)) {
           throw new TurnError("timeout", `Paper part ${partsAcked + 1} of ${paperPlan?.parts ?? step.total} was not acknowledged.`)
         }
         if (paperPart && paperPlan) {
